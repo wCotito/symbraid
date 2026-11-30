@@ -37,7 +37,7 @@ function Invoke-PluginValidator {
     }
     if (Test-CommandAvailable 'uv') {
         Invoke-Checked 'uv' @(
-            'run', '--with', 'PyYAML', '--with', 'jsonschema', '--python', '3.10',
+            'run', '--with', 'PyYAML', '--with', 'jsonschema', '--python', '3.11',
             'python', $validator, $PluginPath
         )
         return
@@ -85,7 +85,7 @@ if (-not $SkipExtension) {
             Invoke-Checked 'node' @('--check', (Join-Path $extensionRoot $source))
         }
         $package = Get-Content -LiteralPath (Join-Path $extensionRoot 'package.json') -Raw | ConvertFrom-Json
-        if ($package.name -ne 'symbraid' -or $package.publisher -ne 'symbraid' -or $package.version -ne '0.4.1') {
+        if ($package.name -ne 'symbraid' -or $package.publisher -ne 'symbraid' -or $package.version -ne '0.5.0') {
             throw 'The VS Code extension package identity or version is not the expected Symbraid release.'
         }
         $installed = (& code.cmd --list-extensions --show-versions | Out-String)
@@ -114,7 +114,7 @@ if (Test-CommandAvailable 'python') {
 if ($yamlAvailable) {
     Invoke-Checked 'python' @($skillValidator, (Join-Path $repoRoot 'plugins\symbraid-search\skills\symbraid-search'))
 } elseif (Test-CommandAvailable 'uv') {
-    Invoke-Checked 'uv' @('run', '--with', 'PyYAML', '--python', '3.10', 'python', $skillValidator, (Join-Path $repoRoot 'plugins\symbraid-search\skills\symbraid-search'))
+    Invoke-Checked 'uv' @('run', '--with', 'PyYAML', '--python', '3.11', 'python', $skillValidator, (Join-Path $repoRoot 'plugins\symbraid-search\skills\symbraid-search'))
 } else {
     throw 'PyYAML is unavailable. Install it in the verification environment or install uv.'
 }

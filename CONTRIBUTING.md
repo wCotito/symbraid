@@ -9,7 +9,7 @@ identical relative path under `docs/ru`, and run `python scripts/sync_docs.py
 --check`. Do not leave a flat legacy filename when a page belongs in an
 integration, operations, project, or review section.
 
-Build and test the extension with Node.js 22.12.0+ and Python 3.10+ on `PATH`.
+Build and test the extension with Node.js 22.12.0+ and Python 3.11+ on `PATH`.
 Run the Manage browser regression:
 
 ```sh
@@ -26,7 +26,8 @@ CI runs this check alongside the extension tests.
 The extension CI matrix checks both Node.js 22.12.0 and the latest Node.js 22.
 
 The security workflow audits the complete Python lockfile, including every
-platform variant and optional extra, and all npm development dependencies.
+platform variant and optional extra, and all npm development dependencies in
+independent jobs.
 It exports `uv.lock` to a temporary `pylock.toml` for `pip-audit` with OSV;
 the export is not a second maintained lockfile. Vulnerabilities and audit
 service errors fail the job. Run `npm audit --package-lock-only` from the

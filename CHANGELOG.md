@@ -6,8 +6,17 @@ release has been published.
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-01
+
+### Changed
+
+- Python 3.11 or newer is required. The installer selects a compatible
+  interpreter for the core, including the default FastEmbed provider.
+
 ### Security
 
+- Upgrade Pillow, filelock and certifi in the Python runtime, and MSAL,
+  minimatch and qs in the VSIX build. Python and npm audits report independently.
 - Raise the published MCP, PyJWT, and urllib3 dependency floors and update both
   lockfiles to address the 32 open Dependabot alerts recorded on 2026-10-20.
   Replace the VSIX build dependency tree with vsce 4; building the optional

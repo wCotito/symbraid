@@ -43,7 +43,7 @@ HTTP или представление Manage.
 
 ## Быстрый старт
 
-Требуются Python 3.10 или новее и `rg` в `PATH`.
+Требуются Python 3.11 или новее и `rg` в `PATH`.
 
 ~~~text
 git clone <repository-url> symbraid

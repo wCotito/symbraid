@@ -30,12 +30,24 @@ if (-not (Test-Path -LiteralPath (Join-Path $componentRoot 'pyproject.toml'))) {
 }
 
 $tool = $null
+$pythonRequest = if ($env:SYMBRAID_PYTHON) { $env:SYMBRAID_PYTHON } else { '>=3.11' }
 if (Test-CommandAvailable 'uv') {
     $tool = 'uv'
-    Invoke-Checked 'uv' @('tool', 'install', '--editable', '--force', $componentRoot)
+    Invoke-Checked 'uv' @('tool', 'install', '--python', $pythonRequest, '--editable', '--force', $componentRoot)
 } elseif (Test-CommandAvailable 'pipx') {
     $tool = 'pipx'
-    Invoke-Checked 'pipx' @('install', '--editable', '--force', $componentRoot)
+    $probe = 'import sys; sys.version_info >= (3, 11) or sys.exit(1); print(sys.executable)'
+    if ($env:SYMBRAID_PYTHON) {
+        $python = & $env:SYMBRAID_PYTHON -c $probe
+    } elseif (Test-CommandAvailable 'py.exe') {
+        $python = & py.exe -3 -c $probe
+    } else {
+        $python = & python -c $probe
+    }
+    if ($LASTEXITCODE -ne 0 -or -not $python) {
+        throw 'Python 3.11 or newer is required. Set SYMBRAID_PYTHON to a compatible executable.'
+    }
+    Invoke-Checked 'pipx' @('install', '--python', $python, '--editable', '--force', $componentRoot)
 } else {
     throw 'Neither uv nor pipx was found. Install uv or pipx, then run this script again.'
 }
@@ -43,7 +55,7 @@ if (Test-CommandAvailable 'uv') {
 if (Test-CommandAvailable 'symbraid') {
     Invoke-Checked 'symbraid' @('--help')
 } elseif ($tool -eq 'uv') {
-    Invoke-Checked 'uv' @('tool', 'run', '--from', $componentRoot, 'symbraid', '--help')
+    Invoke-Checked 'uv' @('tool', 'run', '--python', $pythonRequest, '--from', $componentRoot, 'symbraid', '--help')
 } else {
     throw 'Symbraid was installed, but its executable is not on PATH. Refresh PATH and retry.'
 }
@@ -72,7 +84,7 @@ if (-not $SkipExtension) {
             Invoke-Checked 'node' @('--check', (Join-Path $extensionRoot $source))
         }
         $package = Get-Content -LiteralPath $packagePath -Raw | ConvertFrom-Json
-        if ($package.name -ne 'symbraid' -or $package.publisher -ne 'symbraid' -or $package.version -ne '0.4.1') {
+        if ($package.name -ne 'symbraid' -or $package.publisher -ne 'symbraid' -or $package.version -ne '0.5.0') {
             throw 'The VS Code extension package identity or version is not the expected Symbraid release.'
         }
 

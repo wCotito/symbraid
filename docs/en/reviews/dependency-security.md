@@ -58,3 +58,16 @@ extension, browser, documentation, and artifact checks remain release gates.
 GitHub closes alerts after the fixed graph reaches the default branch and
 Dependabot processes it. A green patch or pull request is a prepared fix;
 it is not a claim that GitHub has already closed the alerts.
+
+## Follow-up audit on 2026-11-30
+
+The scheduled Python audit on `main` reported findings in certifi 2026.7.22,
+filelock 3.32.5 and Pillow 12.3.0. FastEmbed 0.8 also capped Pillow below
+13. Symbraid 0.5.0 requires Python 3.11 or newer and raises the published
+dependency floors so that installers can resolve the fixed versions from
+PyPI. FastEmbed remains the default provider.
+
+The VSIX build upgrades VSCE and resolves patched MSAL and qs dependencies.
+A scoped override selects minimatch 11 for VSCE. Security checks run both
+audits independently, and Python CI tests the locked graph and installs a
+built wheel through pip to check the published requirements.
