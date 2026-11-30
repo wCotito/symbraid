@@ -184,11 +184,11 @@
     },
     {
       "path": "docs/en/reviews/dependency-security.md",
-      "source_sha256": "a2dc015aaed2b594ed5cba2d0ef9224a4660f98244a908a3eabf78e5d2a7c800",
+      "source_sha256": "e4066e467bc3235dbe635d19f5415225128d74db170d3b471181cd7ff9c4ec0d",
       "translations": {
         "ru": {
           "path": "docs/ru/reviews/dependency-security.md",
-          "sha256": "150a4cb4df6e73c91abfcdce5fad7f790bbb9b20bc256ac2ad55c41bf55fbe4e",
+          "sha256": "3cf6bbec5858ebab866a00d8728ad3a4bb09118ee8d9187feadaaf599ab555de",
           "status": "current"
         }
       }
