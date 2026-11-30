@@ -6,6 +6,15 @@ release has been published.
 
 ## [Unreleased]
 
+### Fixed
+
+- Recover incomplete indexes, validate the active revision during search,
+  and apply path filters before ranking.
+- Preserve pending watcher updates after transient Qdrant failures. Serialize
+  source changes with indexing and retain the prior source for rollback.
+- Use UTF-8 for CLI JSON and report the installed CLI and Codex transport
+  configuration during verification.
+
 ## [0.5.0] - 2026-12-01
 
 ### Changed

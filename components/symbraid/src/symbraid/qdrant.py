@@ -1,15 +1,27 @@
 from __future__ import annotations
 
 import json
+import socket
+import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .config import Config
+from .network import parse_retry_after
 
 
 class QdrantError(RuntimeError):
+    def __init__(
+        self, message: str, *, status_code: int | None = None, retry_after_seconds: float | None = None,
+    ):
+        super().__init__(message)
+        self.status_code = status_code
+        self.retry_after_seconds = retry_after_seconds
+
+
+class TransientQdrantError(QdrantError):
     pass
 
 
@@ -35,16 +47,30 @@ class QdrantStore:
             f"{self.base_url}{path}", data=data, headers=headers, method=method
         )
         try:
-            with self.opener.open(request, timeout=120) as response:
+            read_only = method == "GET" or path.endswith(("/scroll", "/count", "/query", "/search"))
+            with self.opener.open(request, timeout=30 if read_only else 120) as response:
                 raw = response.read()
                 return json.loads(raw.decode("utf-8")) if raw else {}
         except urllib.error.HTTPError as exc:
-            if allow_404 and exc.code == 404:
-                return None
-            detail = exc.read().decode("utf-8", "replace")[:1000]
-            raise QdrantError(f"Qdrant HTTP {exc.code}: {detail}") from exc
-        except (urllib.error.URLError, TimeoutError, json.JSONDecodeError) as exc:
-            raise QdrantError(f"Qdrant request failed: {exc}") from exc
+            with exc:
+                if allow_404 and exc.code == 404:
+                    return None
+                retryable = exc.code in {408, 429, 500, 502, 503, 504}
+                retry_after = exc.headers.get("Retry-After") if exc.headers else None
+                error = TransientQdrantError if retryable else QdrantError
+                raise error(
+                    f"Qdrant HTTP {exc.code}", status_code=exc.code,
+                    retry_after_seconds=parse_retry_after(retry_after),
+                ) from exc
+        except OSError as exc:
+            reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+            permanent = isinstance(reason, ssl.SSLCertVerificationError) or (
+                isinstance(reason, socket.gaierror) and reason.errno != socket.EAI_AGAIN
+            )
+            error = QdrantError if permanent else TransientQdrantError
+            raise error(f"Qdrant request failed: {reason}") from exc
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise QdrantError("Qdrant returned an invalid JSON response") from exc
 
     def health(self) -> Dict[str, Any]:
         result = self._request("GET", "/collections")
@@ -100,6 +126,31 @@ class QdrantStore:
                 break
         return points
 
+    def get_metadata(self, repo_id: str) -> Optional[Dict[str, Any]]:
+        response = self._request(
+            "POST",
+            f"/collections/{self.collection}/points/scroll",
+            {
+                "filter": {"must": [
+                    {"key": "repo_id", "match": {"value": repo_id}},
+                    {"key": "type", "match": {"value": "metadata"}},
+                ]},
+                "limit": 1,
+                "with_payload": True,
+                "with_vector": False,
+            },
+            allow_404=True,
+        )
+        points = response["result"]["points"] if response is not None else []
+        return points[0]["payload"] if points else None
+
+    def list_paths(self, repo_id: str) -> set[str]:
+        return {
+            point["payload"]["path"]
+            for point in self.scroll_repo(repo_id, ["path"])
+            if (point.get("payload") or {}).get("path")
+        }
+
     def delete_paths(self, repo_id: str, paths: Iterable[str]) -> int:
         unique = sorted(set(paths))
         deleted = 0
@@ -140,14 +191,17 @@ class QdrantStore:
         vector: List[float],
         repo_id: str,
         limit: int,
-        path_filter: Optional[str] = None,
+        *,
+        paths: Sequence[str] | None = None,
     ) -> List[Dict[str, Any]]:
         must: List[Dict[str, Any]] = [
             {"key": "repo_id", "match": {"value": repo_id}},
             {"key": "type", "match": {"value": "chunk"}},
         ]
-        if path_filter:
-            must.append({"key": "path", "match": {"text": path_filter}})
+        if paths is not None:
+            if not paths:
+                return []
+            must.append({"key": "path", "match": {"any": list(paths)}})
         body = {
             "query": vector,
             "filter": {"must": must},
@@ -160,7 +214,13 @@ class QdrantStore:
                 "POST", f"/collections/{self.collection}/points/query", body
             )
             return response["result"].get("points", [])
-        except QdrantError:
+        except QdrantError as error:
+            if error.status_code not in {404, 405}:
+                raise
+            if error.status_code == 404 and self._request(
+                "GET", f"/collections/{self.collection}", allow_404=True,
+            ) is None:
+                raise
             fallback = dict(body)
             fallback["vector"] = fallback.pop("query")
             response = self._request(

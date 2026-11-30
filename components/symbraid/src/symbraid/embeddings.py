@@ -4,12 +4,11 @@ import json
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Iterable, List
 
 from .config import Config
+from .network import parse_retry_after as _parse_retry_after
 
 
 class EmbeddingError(RuntimeError):
@@ -27,24 +26,6 @@ class TransientEmbeddingError(EmbeddingError):
         super().__init__(message)
         self.status_code = status_code
         self.retry_after_seconds = retry_after_seconds
-
-
-def _parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
-    if not value:
-        return None
-    value = value.strip()
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        pass
-    try:
-        target = parsedate_to_datetime(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if target.tzinfo is None:
-        target = target.replace(tzinfo=timezone.utc)
-    current = now or datetime.now(timezone.utc)
-    return max(0.0, (target - current).total_seconds())
 
 
 class Embedder:

@@ -47,3 +47,16 @@ the pending batch, and retries with bounded backoff for up to five minutes while
 also accumulating newer changes. Authentication and other permanent HTTP errors
 fail immediately. Look for `embedding_retry` events when diagnosing a sustained
 provider limit.
+
+The watcher subscribes before the first reconciliation. Transient Qdrant
+timeouts and HTTP failures preserve pending paths in the same retry window.
+Look for `qdrant_retry` events. Backoff includes jitter and respects
+`Retry-After` within the five-minute recovery window.
+
+Run `uv run --locked --project components/symbraid python scripts/verify_mcp.py
+--diagnostics` to see the CLI and Python versions, canonical Codex plugin
+registration, marketplace presence and configured transport. This report
+includes only the availability of the HTTP token.
+
+CLI JSON input and output use UTF-8. After a partial index update, let the
+watcher reconcile the active source or run `symbraid index <project>`.
