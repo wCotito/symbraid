@@ -154,7 +154,7 @@ class WatcherTests(unittest.TestCase):
                 return {
                     "repo_id": repo_id, "schema_version": 1, "indexing_complete": True,
                     "embedding_provider": "fastembed", "embedding_model": "jinaai/jina-embeddings-v2-base-code",
-                    "embedding_dimension": 3, "chunk_count": 1,
+                    "embedding_dimension": 3, "chunk_count": 1, "file_count": 1,
                 }
             def upsert(self, points):
                 self.upserts.extend(points)

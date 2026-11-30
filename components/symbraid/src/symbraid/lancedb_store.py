@@ -2,13 +2,20 @@ from __future__ import annotations
 
 import json
 import uuid
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Generator, Iterable, List, Optional, Sequence
 
 from .config import Config
 
 
 def _quoted(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def _project_filter(repo_id: str, paths: Sequence[str] | None) -> str:
+    condition = f"repo_id = {_quoted(repo_id)}"
+    if paths is not None:
+        condition += f" AND path IN ({','.join(_quoted(path) for path in paths)})"
+    return condition
 
 
 class LanceDBStore:
@@ -77,14 +84,21 @@ class LanceDBStore:
         rows = table.search().where(f"repo_id = {_quoted(repo_id)}").select(["path"]).to_list()
         return {row["path"] for row in rows}
 
-    def scroll_repo(self, repo_id: str, payload_fields: List[str]) -> List[Dict[str, Any]]:
-        self.ensure_collection()
-        rows = self.vector.search().where(f"repo_id = {_quoted(repo_id)}").to_list()
+    def scroll_repo(
+        self, repo_id: str, payload_fields: List[str], *, paths: Sequence[str] | None = None,
+    ) -> List[Dict[str, Any]]:
+        table = self._open_existing("vector")
+        if table is None or (paths is not None and not paths):
+            return []
+        fields = ["id", *(field for field in payload_fields if field != "id" and field in table.schema.names)]
+        rows = table.search().where(_project_filter(repo_id, paths)).select(fields).to_list()
         points = [{"id": row["id"], "payload": {key: row.get(key) for key in payload_fields}} for row in rows]
-        metadata = self.metadata.search().where(f"key = {_quoted('project:' + repo_id)}").to_list()
-        for row in metadata:
-            payload = json.loads(row["payload"])
-            points.append({"id": row["key"], "payload": {key: payload.get(key) for key in payload_fields}})
+        metadata = self.get_metadata(repo_id) if paths is None else None
+        if metadata:
+            points.append({
+                "id": "project:" + repo_id,
+                "payload": {key: metadata.get(key) for key in payload_fields},
+            })
         return points
 
     def delete_paths(self, repo_id: str, paths: Iterable[str]) -> int:
@@ -136,12 +150,9 @@ class LanceDBStore:
         table = self._open_existing("vector")
         if table is None:
             return []
-        condition = f"repo_id = {_quoted(repo_id)}"
-        if paths is not None:
-            if not paths:
-                return []
-            condition += f" AND path IN ({','.join(_quoted(path) for path in paths)})"
-        query = table.search(vector).metric("cosine").where(condition, prefilter=True).limit(limit)
+        if paths is not None and not paths:
+            return []
+        query = table.search(vector).metric("cosine").where(_project_filter(repo_id, paths), prefilter=True).limit(limit)
         rows = query.to_list()
         return [
             {
@@ -156,19 +167,24 @@ class LanceDBStore:
         table = self._open_existing("vector")
         return int(table.count_rows(f"repo_id = {_quoted(repo_id)}")) if table is not None else 0
 
+    def iter_chunks(self, repo_id: str) -> Generator[Dict[str, Any], None, None]:
+        table = self._open_existing("vector")
+        if table is None:
+            return
+        query = table.search().where(f"repo_id = {_quoted(repo_id)} AND type = 'chunk'")
+        with query.to_batches(batch_size=64) as reader:
+            for batch in reader:
+                for row in batch.to_pylist():
+                    yield {
+                        "id": row["id"],
+                        "vector": row["vector"],
+                        "payload": {key: value for key, value in row.items() if key not in {"id", "vector", "_distance"}},
+                    }
+
     def export_points(self, repo_id: str) -> List[Dict[str, Any]]:
-        self.ensure_collection()
-        rows = self.vector.search().where(f"repo_id = {_quoted(repo_id)}").to_list()
-        result = []
-        for row in rows:
-            result.append({
-                "id": row["id"],
-                "vector": row["vector"],
-                "payload": {key: value for key, value in row.items() if key not in {"id", "vector", "_distance"}},
-            })
-        metadata = self.metadata.search().where(f"key = {_quoted('project:' + repo_id)}").to_list()
-        if metadata:
-            payload = json.loads(metadata[0]["payload"])
+        result = list(self.iter_chunks(repo_id))
+        payload = self.get_metadata(repo_id)
+        if payload:
             result.append({
                 "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{repo_id}:metadata")),
                 "vector": [0.0] * self.config.embedding_dimension,

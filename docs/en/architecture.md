@@ -70,11 +70,20 @@ Status reads the metadata record directly, and read operations leave the
 registry and managed storage untouched.
 
 The project lock covers source selection, index writes, and source changes.
-The registry lock covers each configuration commit. A backend migration copies
-vectors and payload in batches, verifies project, schema, provider, model,
+The registry lock covers each configuration commit. A backend migration streams
+vectors and payload in bounded batches, verifies project, schema, provider, model,
 dimension, and count, then changes the active source atomically. The previous
 source and its credential reference remain available for rollback. To change
 the embedding model of a source, create a profile and use settings plan/apply.
+
+An ordinary refresh uses the project's ignore rules and checks only the
+requested paths in the file system and vector store. Additions and removals
+refresh the project file count. Every index write still checks the exact
+chunk count before publishing.
+
+Each process retains one loaded FastEmbed model. Profile and cache-directory
+changes select a different instance. Embeddings still use the active source's
+configured model and vector dimension.
 
 ### MCP and clients
 

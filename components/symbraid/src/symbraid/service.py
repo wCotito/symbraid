@@ -4,7 +4,8 @@ import copy
 import hashlib
 import json
 import uuid
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from itertools import islice
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
@@ -296,14 +297,23 @@ class SymbraidService:
         expected = source_store.count_chunks(repo_id) if metadata else 0
         metadata = _verify_source(metadata, repo_id, source_config, expected)
         validate_metadata(metadata, repo_id, target_config)
-        exported = source_store.export_points(repo_id)
-        points = [point for point in exported if point["payload"].get("type") == "chunk"]
-        if len(points) != expected:
-            raise RuntimeError(f"Source export chunk count mismatch: expected {expected}, found {len(points)}")
-        if any(point["payload"].get("repo_id") != repo_id or len(point["vector"]) != target_config.embedding_dimension for point in points):
-            raise RuntimeError("Source export contains a different project or vector dimension")
-        for start in range(0, len(points), 64):
-            target_store.upsert(points[start:start + 64])
+        transferred = 0
+        with closing(source_store.iter_chunks(repo_id)) as chunks:
+            while batch := list(islice(chunks, 64)):
+                transferred += len(batch)
+                if transferred > expected:
+                    raise RuntimeError("Source exported more chunks than its verified count")
+                if any(
+                    point["payload"].get("repo_id") != repo_id
+                    or len(point["vector"]) != target_config.embedding_dimension
+                    for point in batch
+                ):
+                    raise RuntimeError("Source export contains a different project or vector dimension")
+                target_store.upsert(batch)
+        if transferred != expected:
+            raise RuntimeError(f"Source export chunk count mismatch: expected {expected}, found {transferred}")
+        if source_store.get_metadata(repo_id) != metadata:
+            raise RuntimeError("Source changed during migration. Retry the transfer.")
         actual = target_store.count_chunks(repo_id)
         if actual != expected:
             raise RuntimeError(f"Source transfer verification failed: expected {expected}, got {actual}")

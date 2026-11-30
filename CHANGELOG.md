@@ -15,6 +15,13 @@ release has been published.
 - Use UTF-8 for CLI JSON and report the installed CLI and Codex transport
   configuration during verification.
 
+### Performance
+
+- Check only the affected paths and their stored chunks for ordinary file
+  updates. Recount project files when indexed paths are added or removed.
+- Reuse a loaded FastEmbed model in the process and transfer vectors between
+  stores in bounded batches.
+
 ## [0.5.0] - 2026-12-01
 
 ### Changed
