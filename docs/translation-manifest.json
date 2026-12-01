@@ -19,11 +19,11 @@
     },
     {
       "path": "docs/en/architecture.md",
-      "source_sha256": "5ec861296c64d208918c5a2e6c166085af9046f39192e31c8c62c57c4d182061",
+      "source_sha256": "691b02c24c90608daadec44cb8d498895cb0aebebd9a17e806aa9340dcd0952c",
       "translations": {
         "ru": {
           "path": "docs/ru/architecture.md",
-          "sha256": "7af97d7a84d6227d33b3b649d03fe857b93bee2fc919b7602592667c6470c025",
+          "sha256": "abd8ff89ad7055fb8cf04515a33f47a23bd324baeb4d61510919977549be4504",
           "status": "current"
         }
       }
@@ -118,11 +118,11 @@
     },
     {
       "path": "docs/en/operations/troubleshooting.md",
-      "source_sha256": "8019d785a970461c54273c1fd9b732cb5bf6d312cb103ddabdd29a600f070702",
+      "source_sha256": "384c4d625e13aef75039726c3ae85183947fceae51fefae9b10b7e3632829175",
       "translations": {
         "ru": {
           "path": "docs/ru/operations/troubleshooting.md",
-          "sha256": "6fb52d9041cf039208da7e9a93c61ed367225336f07edcda349bb4caa8506c68",
+          "sha256": "d0ded95a11a924a0eddb4c5f0398ad7e9ea972ac6957d8797088b00fd77964fd",
           "status": "current"
         }
       }

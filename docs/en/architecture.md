@@ -62,11 +62,19 @@ typical payload is:
 }
 ```
 
-Incremental indexing marks metadata incomplete before work begins, re-embeds
-only changed chunks, removes deleted paths, and marks the source complete only
-after all checks pass. A backend migration copies vectors and payload in
-batches, validates schema/provider/model/dimension/count, and switches the
-active source atomically. The previous source remains available for rollback.
+Index writes mark metadata incomplete and publish a new revision after verifying
+the chunk count. A subsequent write fully reconciles an incomplete index.
+Search checks the project's metadata before retrieving vectors and confirms the
+revision before returning. Path filters apply before ranking in both stores.
+Status reads the metadata record directly, and read operations leave the
+registry and managed storage untouched.
+
+The project lock covers source selection, index writes, and source changes.
+The registry lock covers each configuration commit. A backend migration copies
+vectors and payload in batches, verifies project, schema, provider, model,
+dimension, and count, then changes the active source atomically. The previous
+source and its credential reference remain available for rollback. To change
+the embedding model of a source, create a profile and use settings plan/apply.
 
 ### MCP and clients
 

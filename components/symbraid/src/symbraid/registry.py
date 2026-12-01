@@ -7,9 +7,10 @@ import os
 import tempfile
 import uuid
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from .config import Config
+from .locking import ProjectLock
 from .paths import app_paths
 
 
@@ -35,6 +36,14 @@ def normalize_project_path(value: str) -> str:
 
 def project_id(value: str) -> str:
     return hashlib.sha256(normalize_project_path(value).encode("utf-8")).hexdigest()[:16]
+
+
+def profile_projects(data: Dict[str, Any], profile_id: str) -> list[str]:
+    default = data["defaults"]["embedding_profile"]
+    return [
+        project["path"] for project in data["projects"].values()
+        if any((source.get("embedding_profile") or default) == profile_id for source in project["sources"].values())
+    ]
 
 
 def default_registry() -> Dict[str, Any]:
@@ -74,6 +83,13 @@ class Registry:
     def __init__(self, path: Optional[Path] = None):
         self.path = path or app_paths().registry
 
+    def write_lock(self) -> ProjectLock:
+        path = self.path.resolve()
+        return ProjectLock(path.parent, f".{path.name}", 120.0)
+
+    def project_lock(self, project_path: str) -> ProjectLock:
+        return ProjectLock(app_paths().locks, project_id(project_path), 120.0)
+
     def load(self) -> Dict[str, Any]:
         if not self.path.exists():
             return default_registry()
@@ -85,7 +101,6 @@ class Registry:
             if defaults.get("debounce_ms") == OLD_DEBOUNCE_DEFAULT_MS:
                 defaults["debounce_ms"] = DEFAULT_DEBOUNCE_MS
             raw["schema_version"] = SCHEMA_VERSION
-            self.save(raw)
             version = SCHEMA_VERSION
         if version != SCHEMA_VERSION:
             raise ValueError(f"Unsupported Symbraid config schema: {version}")
@@ -136,25 +151,31 @@ class Registry:
 
     def register_project(
         self, project_path: str, overrides: Optional[Dict[str, Any]] = None, auto_watch: bool = False,
+        *, verify: Callable[[], Any] | None = None,
     ) -> Dict[str, Any]:
         root = Path(project_path).expanduser().resolve()
         if not root.is_dir():
             raise ValueError(f"Project directory does not exist: {root}")
-        data = self.load()
         key = normalize_project_path(str(root))
-        if key in data["projects"]:
-            return data["projects"][key]
-        project = self.prepare_project(project_path, overrides, auto_watch)
-        source = project["sources"][project["active_source_id"]]
-        profile = data["profiles"].get(source["embedding_profile"])
-        if profile is None:
-            raise ValueError(f"Embedding profile does not exist: {source['embedding_profile']}")
-        if profile.get("scope") == "project" and profile.get("project_id") != project["project_id"]:
-            raise ValueError("Embedding profile belongs to another project")
-        self.resolved_config(project, source)
-        data["projects"][key] = project
-        self.save(data)
-        return project
+        if key not in self.load()["projects"]:
+            self.prepare_project(project_path, overrides, auto_watch)
+        with self.write_lock():
+            if verify is not None:
+                verify()
+            data = self.load()
+            if key in data["projects"]:
+                return data["projects"][key]
+            project = self.prepare_project(project_path, overrides, auto_watch)
+            source = project["sources"][project["active_source_id"]]
+            profile = data["profiles"].get(source["embedding_profile"])
+            if profile is None:
+                raise ValueError(f"Embedding profile does not exist: {source['embedding_profile']}")
+            if profile.get("scope") == "project" and profile.get("project_id") != project["project_id"]:
+                raise ValueError("Embedding profile belongs to another project")
+            self.resolved_config(project, source)
+            data["projects"][key] = project
+            self.save(data)
+            return project
 
     def _managed_source(
         self, data: Dict[str, Any], identifier: str, backend: str,
@@ -199,13 +220,18 @@ class Registry:
             raise KeyError(f"Project is not registered: {Path(project_path).resolve()}")
         return project
 
-    def update_project(self, project_path: str, project: Dict[str, Any]) -> None:
-        data = self.load()
-        key = normalize_project_path(project_path)
-        if key not in data["projects"]:
-            raise KeyError(f"Project is not registered: {project_path}")
-        data["projects"][key] = project
-        self.save(data)
+    def update_project(
+        self, project_path: str, project: Dict[str, Any], *, verify: Callable[[], Any] | None = None,
+    ) -> None:
+        with self.write_lock():
+            if verify is not None:
+                verify()
+            data = self.load()
+            key = normalize_project_path(project_path)
+            if key not in data["projects"]:
+                raise KeyError(f"Project is not registered: {project_path}")
+            data["projects"][key] = project
+            self.save(data)
 
     def active_source(self, project_path: str) -> tuple[Dict[str, Any], Dict[str, Any]]:
         project = self.project(project_path)

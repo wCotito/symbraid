@@ -10,6 +10,21 @@ from symbraid.redaction import REDACTED, redact_for_output, redact_text
 
 
 class RedactionTests(unittest.TestCase):
+    def test_cli_writes_utf8_even_with_a_legacy_pipe_encoding(self):
+        source = {"status": "error", "error": "Ошибка в каталоге"}
+        raw = io.BytesIO()
+        with io.TextIOWrapper(raw, encoding="cp1251") as stream:
+            with mock.patch("symbraid.redaction.sys.stdout", stream):
+                cli.emit(source)
+            self.assertEqual(json.loads(raw.getvalue().decode("utf-8")), source)
+
+    def test_cli_reads_utf8_json_independently_of_console_encoding(self):
+        source = {"display_name": "Русский профиль"}
+        raw = io.BytesIO(json.dumps(source, ensure_ascii=False).encode("utf-8"))
+        with io.TextIOWrapper(raw, encoding="cp1251") as stream:
+            with mock.patch("symbraid.cli.sys.stdin", stream):
+                self.assertEqual(cli.stdin_json(), source)
+
     def test_recursive_redaction_preserves_public_shape_without_mutation(self):
         source = {
             "status": "ok",

@@ -13,7 +13,7 @@ from .embeddings import Embedder
 from .locking import ProjectLock
 from .paths import app_paths
 from .redaction import error_payload, write_json
-from .registry import PROJECT_OVERRIDE_KEYS, Registry, normalize_project_path, project_id
+from .registry import PROJECT_OVERRIDE_KEYS, Registry, normalize_project_path, profile_projects, project_id
 from .secrets import SecretUpdate, env_reference, get_secret
 from .service import SymbraidService
 
@@ -23,7 +23,9 @@ def emit(value: Any) -> None:
 
 
 def stdin_json() -> Dict[str, Any]:
-    value = json.loads(sys.stdin.read() or "{}")
+    raw = getattr(sys.stdin, "buffer", None)
+    text = raw.read().decode("utf-8-sig") if raw is not None else sys.stdin.read()
+    value = json.loads(text or "{}")
     if not isinstance(value, dict):
         raise ValueError("stdin JSON must be an object")
     return value
@@ -40,43 +42,56 @@ def save_registry(registry: Registry, data: Dict[str, Any], pending_secret=None)
 def profile_set(registry: Registry, args, values: Dict[str, Any] | None = None) -> Dict[str, Any]:
     values = values or {}
     profile_id = values.get("profile_id") or args.profile_id
-    data = registry.load()
-    profile = dict(data["profiles"].get(profile_id) or {})
-    for name in ("display_name", "scope", "project_id", "provider", "model", "dimension", "base_url"):
-        value = values.get(name, getattr(args, name, None))
-        if value is not None:
-            profile[name] = value
     api_key = values.get("api_key")
     api_key_env = values.get("api_key_env", getattr(args, "api_key_env", None))
     if getattr(args, "api_key_stdin", False):
         if api_key_env:
             raise ValueError("--api-key-stdin and --api-key-env are mutually exclusive")
         api_key = sys.stdin.read().rstrip("\r\n")
-    pending_secret = None
-    if api_key_env:
-        profile["secret_ref"] = env_reference(str(api_key_env))
-    elif api_key is not None:
-        reference = f"embedding:{profile_id}"
-        profile["secret_ref"] = reference if api_key else ""
-        pending_secret = (reference, str(api_key))
-    profile.setdefault("display_name", profile_id)
-    profile.setdefault("scope", "global")
-    profile.setdefault("provider", "fastembed")
-    profile.setdefault("model", "jinaai/jina-embeddings-v2-base-code")
-    profile.setdefault("dimension", 768)
-    profile.setdefault("base_url", "")
-    profile.setdefault("secret_ref", "")
-    if profile["scope"] == "project" and not profile.get("project_id"):
-        raise ValueError("project-scoped profile requires project_id")
-    if profile["provider"] not in {"fastembed", "openai-compatible"}:
-        raise ValueError("Unsupported embedding provider")
-    if int(profile["dimension"]) <= 0:
-        raise ValueError("dimension must be positive")
-    if profile["provider"] == "openai-compatible" and not profile.get("base_url"):
-        raise ValueError("base_url is required for openai-compatible profiles")
-    data["profiles"][profile_id] = profile
-    save_registry(registry, data, pending_secret)
-    public = {k: v for k, v in profile.items() if k != "secret_ref"}
+
+    identity = ("scope", "project_id", "provider", "model", "dimension", "base_url")
+    with registry.write_lock():
+        data = registry.load()
+        previous = data["profiles"].get(profile_id) or {}
+        profile = dict(previous)
+        for name in ("display_name", *identity):
+            value = values.get(name, getattr(args, name, None))
+            if value is not None:
+                profile[name] = value
+        profile.setdefault("display_name", profile_id)
+        profile.setdefault("scope", "global")
+        profile.setdefault("provider", "fastembed")
+        profile.setdefault("model", "jinaai/jina-embeddings-v2-base-code")
+        profile.setdefault("dimension", 768)
+        profile.setdefault("base_url", "")
+        profile.setdefault("secret_ref", "")
+        if profile["scope"] == "project" and not profile.get("project_id"):
+            raise ValueError("project-scoped profile requires project_id")
+        if profile["provider"] not in {"fastembed", "openai-compatible"}:
+            raise ValueError("Unsupported embedding provider")
+        profile["dimension"] = int(profile["dimension"])
+        if profile["dimension"] <= 0:
+            raise ValueError("dimension must be positive")
+        if profile["provider"] == "openai-compatible" and not profile.get("base_url"):
+            raise ValueError("base_url is required for openai-compatible profiles")
+        defaults = {"scope": "global", "base_url": ""}
+        if profile_projects(data, profile_id) and any(
+            str(profile.get(name, defaults.get(name))) != str(previous.get(name, defaults.get(name)))
+            for name in identity
+        ):
+            raise ValueError("Create a new embedding profile and use settings plan/apply to build a new source")
+
+        pending_secret = None
+        if api_key_env:
+            profile["secret_ref"] = env_reference(str(api_key_env))
+        elif api_key is not None:
+            reference = f"embedding:{profile_id}"
+            profile["secret_ref"] = reference if api_key else ""
+            pending_secret = (reference, str(api_key))
+        data["profiles"][profile_id] = profile
+        save_registry(registry, data, pending_secret)
+
+    public = {key: value for key, value in profile.items() if key != "secret_ref"}
     public["api_key_configured"] = bool(profile.get("secret_ref"))
     return {"status": "ok", "profile_id": profile_id, "profile": public}
 
@@ -211,6 +226,18 @@ def validate_defaults(data: Dict[str, Any], candidate: Dict[str, Any]) -> None:
         raise ValueError("bulk_change_threshold and batch_size must be positive")
 
 
+def apply_defaults(registry: Registry, changes: Dict[str, Any], pending_secret=None) -> None:
+    with registry.write_lock():
+        data = registry.load()
+        defaults = data["defaults"]
+        candidate = {**defaults, **{
+            key: value for key, value in changes.items() if key in defaults and value is not None
+        }}
+        validate_defaults(data, candidate)
+        data["defaults"] = candidate
+        save_registry(registry, data, pending_secret)
+
+
 def run(args) -> Any:
     registry = Registry()
     service = SymbraidService(registry)
@@ -224,31 +251,34 @@ def run(args) -> Any:
             "state": str(paths.state),
         }
     if args.command == "project":
+        if args.project_command == "list":
+            return {"status": "ok", "projects": list(registry.load()["projects"].values())}
         if args.project_command == "register":
             return {"status": "ok", "project": registry.register_project(args.path)}
-        data = registry.load()
-        if args.project_command == "list":
-            return {"status": "ok", "projects": list(data["projects"].values())}
-        key = normalize_project_path(args.path)
-        if args.project_command == "remove":
-            removed = data["projects"].pop(key, None) is not None; registry.save(data)
-            return {"status": "ok", "removed": removed, "index_retained": True}
-        project = registry.project(args.path)
-        if args.project_command == "autowatch":
-            project["auto_watch"] = args.enabled == "on"; registry.update_project(args.path, project)
-            return {"status": "ok", "auto_watch": project["auto_watch"]}
-        overrides = project.setdefault("overrides", {})
-        clears = set(args.clear)
-        if args.clear_embedding_profile:
-            clears.add("embedding_profile")
-        for name in clears:
-            overrides.pop(name, None)
-        for name in PROJECT_OVERRIDE_KEYS:
-            value = getattr(args, name, None)
-            if value is not None:
-                overrides[name] = value
-        registry.update_project(args.path, project)
-        return {"status": "ok", "overrides": overrides}
+        with registry.project_lock(args.path):
+            if args.project_command == "remove":
+                with registry.write_lock():
+                    data = registry.load()
+                    removed = data["projects"].pop(normalize_project_path(args.path), None) is not None
+                    registry.save(data)
+                return {"status": "ok", "removed": removed, "index_retained": True}
+            project = registry.project(args.path)
+            if args.project_command == "autowatch":
+                project["auto_watch"] = args.enabled == "on"
+                registry.update_project(args.path, project)
+                return {"status": "ok", "auto_watch": project["auto_watch"]}
+            overrides = project.setdefault("overrides", {})
+            clears = set(args.clear)
+            if args.clear_embedding_profile:
+                clears.add("embedding_profile")
+            for name in clears:
+                overrides.pop(name, None)
+            for name in PROJECT_OVERRIDE_KEYS:
+                value = getattr(args, name, None)
+                if value is not None:
+                    overrides[name] = value
+            registry.update_project(args.path, project)
+            return {"status": "ok", "overrides": overrides}
 
     if args.command == "source":
         return service.list_sources(args.project) if args.source_command == "list" else service.use_source(args.project, args.source_id)
@@ -262,12 +292,15 @@ def run(args) -> Any:
         if args.profile_command == "test-config":
             return test_profile_config(stdin_json())
         if args.profile_command == "delete":
-            if args.profile_id == data["defaults"]["embedding_profile"]:
-                raise ValueError("Cannot delete the default profile")
-            used = [p["path"] for p in data["projects"].values() if any(s.get("embedding_profile") == args.profile_id for s in p["sources"].values())]
-            if used:
-                raise ValueError(f"Profile is used by projects: {used}")
-            removed = data["profiles"].pop(args.profile_id, None) is not None; registry.save(data)
+            with registry.write_lock():
+                data = registry.load()
+                if args.profile_id == data["defaults"]["embedding_profile"]:
+                    raise ValueError("Cannot delete the default profile")
+                used = profile_projects(data, args.profile_id)
+                if used:
+                    raise ValueError(f"Profile is used by projects: {used}")
+                removed = data["profiles"].pop(args.profile_id, None) is not None
+                registry.save(data)
             return {"status": "ok", "removed": removed}
         profile = data["profiles"].get(args.profile_id)
         if profile is None:
@@ -275,7 +308,6 @@ def run(args) -> Any:
         return test_profile_config({**profile, "api_key": get_secret(profile.get("secret_ref", ""))})
 
     if args.command == "defaults":
-        data = registry.load()
         if args.defaults_command == "show":
             return {"status": "ok", "defaults": service.settings_state()["defaults"]}
         mapping = {name: getattr(args, name) for name in (
@@ -288,13 +320,10 @@ def run(args) -> Any:
         if args.qdrant_api_key_stdin:
             reference = "qdrant:default"
             pending_secret = (reference, sys.stdin.read().rstrip("\r\n"))
-            data["defaults"]["qdrant_secret_ref"] = reference
+            mapping["qdrant_secret_ref"] = reference
         elif args.qdrant_api_key_env:
-            data["defaults"]["qdrant_secret_ref"] = env_reference(args.qdrant_api_key_env)
-        candidate = {**data["defaults"], **{k: v for k, v in mapping.items() if v is not None}}
-        validate_defaults(data, candidate)
-        data["defaults"] = candidate
-        save_registry(registry, data, pending_secret)
+            mapping["qdrant_secret_ref"] = env_reference(args.qdrant_api_key_env)
+        apply_defaults(registry, mapping, pending_secret)
         return {"status": "ok", "defaults": service.settings_state()["defaults"]}
 
     if args.command == "settings":
@@ -313,7 +342,6 @@ def run(args) -> Any:
             secret_update = SecretUpdate(*pending_secret) if pending_secret is not None else None
             return service.apply_project_settings(args.project, prepared, secret_update=secret_update)
         if args.settings_command == "apply-defaults":
-            data = registry.load()
             pending_secret = None
             if payload.get("qdrant_api_key_env"):
                 if "qdrant_api_key" in payload:
@@ -325,11 +353,7 @@ def run(args) -> Any:
                 payload["qdrant_secret_ref"] = reference
             if payload.pop("clear_qdrant_api_key", False):
                 payload["qdrant_secret_ref"] = ""
-            allowed = set(data["defaults"])
-            candidate = {**data["defaults"], **{k: v for k, v in payload.items() if k in allowed}}
-            validate_defaults(data, candidate)
-            data["defaults"] = candidate
-            save_registry(registry, data, pending_secret)
+            apply_defaults(registry, payload, pending_secret)
             return {"status": "ok", "defaults": service.settings_state()["defaults"]}
         backend = payload.get("backend", "lancedb")
         if backend == "lancedb":

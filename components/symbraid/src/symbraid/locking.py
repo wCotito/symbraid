@@ -35,22 +35,24 @@ class ProjectLock:
             raise TimeoutError(f"Timed out waiting for project lock: {self.path}") from error
         time.sleep(min(0.2, max(0.01, self.timeout_seconds)))
 
-    def acquire(self) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+    def acquire(self, *, create: bool = True) -> None:
+        if create:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         deadline = time.monotonic() + self.timeout_seconds
         while True:
             try:
-                handle = self.path.open("a+b")
+                handle = self.path.open("a+b" if create else "r+b")
             except OSError as exc:
                 if not self._windows_share_violation(exc):
                     raise
                 self._wait_or_timeout(deadline, exc)
                 continue
             try:
-                handle.seek(0, os.SEEK_END)
-                if handle.tell() == 0:
-                    handle.write(b"0")
-                    handle.flush()
+                if create:
+                    handle.seek(0, os.SEEK_END)
+                    if handle.tell() == 0:
+                        handle.write(b"0")
+                        handle.flush()
                 handle.seek(0)
             except OSError:
                 handle.close()
@@ -139,7 +141,9 @@ class WatcherLease:
 def watcher_status(lock_dir: Path, repo_id: str) -> dict[str, Any]:
     probe = ProjectLock(lock_dir, f"watch-{repo_id}", 0.0)
     try:
-        probe.acquire()
+        probe.acquire(create=False)
+    except FileNotFoundError:
+        return {"running": False, "owner": None}
     except (TimeoutError, OSError) as exc:
         owner_path = lock_dir / f"watch-{repo_id}.owner.json"
         try:

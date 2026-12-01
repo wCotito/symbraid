@@ -54,7 +54,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $componentRoot 'pyproject.toml'))) {
 }
 
 if (Test-CommandAvailable 'symbraid') {
-    Invoke-Checked 'symbraid' @('--help')
+    Invoke-Checked 'symbraid' @('--version')
 } elseif (Test-CommandAvailable 'uv') {
     Invoke-Checked 'uv' @('tool', 'run', '--from', $componentRoot, 'symbraid', '--help')
 } else {
@@ -64,7 +64,7 @@ if (Test-CommandAvailable 'symbraid') {
 if (Test-CommandAvailable 'uv') {
     Push-Location $componentRoot
     try {
-        Invoke-Checked 'uv' @('run', '--project', $componentRoot, 'python', '-m', 'unittest', 'discover', '-s', 'tests', '-v')
+        Invoke-Checked 'uv' @('run', '--locked', '--extra', 'dev', '--project', $componentRoot, 'python', '-m', 'unittest', 'discover', '-s', 'tests', '-v')
     } finally {
         Pop-Location
     }
@@ -123,7 +123,9 @@ if (-not $SkipMcp) {
     if (-not (Test-CommandAvailable 'uv')) {
         throw 'uv is required for the MCP handshake because the Symbraid project declares the MCP dependency.'
     }
-    Invoke-Checked 'uv' @('run', '--project', $componentRoot, 'python', (Join-Path $repoRoot 'scripts\verify_mcp.py'))
+    $mcpVerifier = Join-Path $repoRoot 'scripts\verify_mcp.py'
+    Invoke-Checked 'uv' @('run', '--locked', '--project', $componentRoot, 'python', $mcpVerifier, '--diagnostics')
+    Invoke-Checked 'uv' @('run', '--locked', '--project', $componentRoot, 'python', $mcpVerifier)
 }
 
 Write-Host 'Symbraid verification completed.'

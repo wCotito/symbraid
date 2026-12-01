@@ -23,12 +23,15 @@ function spawnSymbraid(executable, args, cwd, platform = process.platform) {
   if (shell && (hasWindowsShellMetaCharacter(executable) || args.some(hasWindowsShellMetaCharacter))) {
     throw new Error('Refusing to pass shell metacharacters to a Windows script launcher');
   }
-  return cp.spawn(executable, args, {
+  const child = cp.spawn(executable, args, {
     cwd,
     windowsHide: true,
     shell,
     stdio: ['pipe', 'pipe', 'pipe'],
   });
+  child.stdout?.setEncoding?.('utf8');
+  child.stderr?.setEncoding?.('utf8');
+  return child;
 }
 
 const STOP_GRACE_TIMEOUT_MS = 5000;
