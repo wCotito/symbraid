@@ -4,7 +4,7 @@
 
 - Windows 10/11 x64;
 - Linux glibc x86_64 (native release baseline);
-- Python 3.10+;
+- Python 3.11+;
 - ripgrep (rg);
 - Node.js 22.12.0+ для сборки опционального расширения VS Code;
 - VS Code и Codex CLI только для нужных интеграций.
@@ -31,6 +31,8 @@ Runtime хранится вне checkout; пакеты не публикуютс
 используйте SkipExtension или SkipCodexPlugin. Credentials нельзя передавать в
 аргументах или сохранять в config.
 
+Установщик выбирает Python 3.11 или новее для ядра. Чтобы указать конкретный
+интерпретатор, задайте его путь в `SYMBRAID_PYTHON`.
 Установщик проверяет минимальную версию Node.js перед сборкой расширения.
 Установка только core с `-SkipExtension` (PowerShell) или `--skip-extension`
 (Bash) не требует Node.js. Расширение по-прежнему поддерживает VS Code 1.90+.

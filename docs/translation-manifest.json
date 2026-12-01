@@ -8,11 +8,11 @@
   "files": [
     {
       "path": "docs/en/README.md",
-      "source_sha256": "766a238a45a00416d4b1d05a70df5cb2ee01dc9b35d9d8e6249b0619f51901be",
+      "source_sha256": "520d45349fda47bfa8dd4326b46a415ebb8900e51d4abb2b22f165a2774682db",
       "translations": {
         "ru": {
           "path": "docs/ru/README.md",
-          "sha256": "707413c057961cdb21d8af72b65ed8297edace6777dabd455e7ab1eb059fa4ec",
+          "sha256": "da1d01ee734407e01177cd54ecf1169cf8e0d4bcb1156dabb8a0790434f5f36e",
           "status": "current"
         }
       }
@@ -63,11 +63,11 @@
     },
     {
       "path": "docs/en/installation.md",
-      "source_sha256": "cf22e6980a0e07989d681692ae8450c5c708ea09aadfe55ca5bd7f32389a361b",
+      "source_sha256": "9e84fbe7fb6d1d7d6ef286263acc8d5845aa536f0a26d89e4d8043ba44537a34",
       "translations": {
         "ru": {
           "path": "docs/ru/installation.md",
-          "sha256": "6b55f6c12a32da84f3121ce755fa025a5d14b53221d56597145c77050c7275eb",
+          "sha256": "01bcd284518ba45e8f45e6a0651f2d375be766d0e521a23493342b36cdb8c749",
           "status": "current"
         }
       }
@@ -140,11 +140,11 @@
     },
     {
       "path": "docs/en/project/contributing.md",
-      "source_sha256": "dbbff306ee5a23f5bcf82228abe842a37985afc6df2f4eac2bbb0da9aa28a316",
+      "source_sha256": "aa3dd6028c94ea048ac04083b219c475a3cc13d42f38d101706bd8aba3369556",
       "translations": {
         "ru": {
           "path": "docs/ru/project/contributing.md",
-          "sha256": "8fe1f2094c4fcd60686ae8275d49e408e7ba4cfa1f6ff23868c43d64223219d1",
+          "sha256": "034f20f047f04e0dd1da9fe850cd8be60351169f14cdd2387a605cb018a93b6a",
           "status": "current"
         }
       }
@@ -184,11 +184,11 @@
     },
     {
       "path": "docs/en/reviews/dependency-security.md",
-      "source_sha256": "82e25bcfeabf662ce207bd4bf3fb081a8af3c7a8b91efd538b71b95b02929822",
+      "source_sha256": "a2dc015aaed2b594ed5cba2d0ef9224a4660f98244a908a3eabf78e5d2a7c800",
       "translations": {
         "ru": {
           "path": "docs/ru/reviews/dependency-security.md",
-          "sha256": "4d480aefa22afa61e2db21a07c6c2f47b3cf1eb3470f874daf8b3bc0a9fd4196",
+          "sha256": "150a4cb4df6e73c91abfcdce5fad7f790bbb9b20bc256ac2ad55c41bf55fbe4e",
           "status": "current"
         }
       }

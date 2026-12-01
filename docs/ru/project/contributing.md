@@ -9,7 +9,7 @@ read-only MCP surface.
 --check`. Не оставляйте flat legacy filename, если страница относится к
 integration, operations, project или review.
 
-Для сборки и тестов расширения нужны Node.js 22.12.0+ и Python 3.10+ в `PATH`.
+Для сборки и тестов расширения нужны Node.js 22.12.0+ и Python 3.11+ в `PATH`.
 Запуск браузерного регрессионного теста Manage:
 
 ```sh

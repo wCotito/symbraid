@@ -63,7 +63,7 @@ run_plugin_validator() {
     if "$python_bin" -c 'import yaml' >/dev/null 2>&1; then
         "$python_bin" "$plugin_validator" "$plugin_path"
     else
-        uv run --with PyYAML --with jsonschema --python 3.10 python "$plugin_validator" "$plugin_path"
+        uv run --with PyYAML --with jsonschema --python 3.11 python "$plugin_validator" "$plugin_path"
     fi
 }
 
@@ -72,7 +72,7 @@ run_skill_validator() {
     if "$python_bin" -c 'import yaml' >/dev/null 2>&1; then
         "$python_bin" "$skill_validator" "$skill_path"
     else
-        uv run --with PyYAML --python 3.10 python "$skill_validator" "$skill_path"
+        uv run --with PyYAML --python 3.11 python "$skill_validator" "$skill_path"
     fi
 }
 
@@ -92,7 +92,7 @@ if [[ "$skip_extension" -eq 0 ]]; then
         "$node_bin" --check executable.js
         "$node_bin" --check managePanel.js
         "$node_bin" --check media/manage.js
-        "$node_bin" -e "const p=require('./package.json'); if (p.name !== 'symbraid' || p.publisher !== 'symbraid' || p.version !== '0.4.1') process.exit(1)"
+        "$node_bin" -e "const p=require('./package.json'); if (p.name !== 'symbraid' || p.publisher !== 'symbraid' || p.version !== '0.5.0') process.exit(1)"
     )
     installed_extensions="$("$code_bin" --list-extensions --show-versions)"
     printf '%s\n' "$installed_extensions" | grep -Eiq '(^|[[:space:]])symbraid[.]symbraid(@|$)' ||

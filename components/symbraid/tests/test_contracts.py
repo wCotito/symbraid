@@ -9,7 +9,6 @@ import subprocess
 import tempfile
 import unittest
 import urllib.error
-import urllib.request
 import uuid
 from pathlib import Path
 from unittest import mock
@@ -25,10 +24,10 @@ from symbraid.qdrant import QdrantStore
 from symbraid.registry import Registry, default_registry, project_id
 
 
-def config(backend, location):
+def config(backend, location, *, qdrant_url="http://127.0.0.1:18133"):
     return Config.from_mapping({
         "backend": backend, "lancedb_path": location,
-        "qdrant_url": "http://127.0.0.1:18133", "collection": location,
+        "qdrant_url": qdrant_url, "collection": location,
         "embedding_dimension": 3, "lock_dir": Path(location).parent / "locks" if backend == "lancedb" else Path(tempfile.gettempdir()) / "symbraid-tests",
     })
 
@@ -110,10 +109,11 @@ class LanceDBContractTests(unittest.TestCase, StoreContract):
 
 class QdrantContractTests(unittest.TestCase, StoreContract):
     def test_contract(self):
-        try: urllib.request.urlopen("http://127.0.0.1:18133/collections", timeout=2)
-        except Exception: self.skipTest("local Qdrant unavailable")
+        endpoint = os.environ.get("SYMBRAID_QDRANT_URL")
+        if not endpoint:
+            self.skipTest("set SYMBRAID_QDRANT_URL to a disposable Qdrant")
         name = "symbraid-test-" + uuid.uuid4().hex[:12]
-        self.store = QdrantStore(config("qdrant", name))
+        self.store = QdrantStore(config("qdrant", name, qdrant_url=endpoint))
         try: self.exercise()
         finally: self.store._request("DELETE", f"/collections/{name}", allow_404=True)
 

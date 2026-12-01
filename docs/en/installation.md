@@ -4,7 +4,7 @@
 
 - Windows 10/11 x64;
 - Linux glibc x86_64 (the native release baseline);
-- Python 3.10 or newer;
+- Python 3.11 or newer;
 - `ripgrep` (`rg`); and
 - Node.js 22.12.0 or newer to build the optional VS Code extension;
 - VS Code and Codex CLI only when their optional integrations are used.
@@ -32,6 +32,8 @@ packages. Use `-SkipExtension` or `-SkipCodexPlugin` when those integrations
 are not needed. Never copy credentials into command-line arguments or a config
 file.
 
+The installer selects Python 3.11 or newer for the core. Set
+`SYMBRAID_PYTHON` to an interpreter path to choose a specific installation.
 The installer checks the Node.js minimum before building the extension. Core-only
 installation with `-SkipExtension` (PowerShell) or `--skip-extension` (Bash) does
 not require Node.js. The extension still supports VS Code 1.90 or newer.
