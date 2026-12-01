@@ -8,7 +8,7 @@ import subprocess
 import uuid
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Protocol, Sequence, Tuple
+from typing import Any, Dict, Generator, Iterable, Iterator, List, Optional, Protocol, Sequence, Tuple
 
 from .config import Config
 from .embeddings import Embedder
@@ -19,13 +19,16 @@ class VectorStore(Protocol):
     def ensure_collection(self) -> None: ...
     def get_metadata(self, repo_id: str) -> Optional[Dict[str, Any]]: ...
     def list_paths(self, repo_id: str) -> set[str]: ...
-    def scroll_repo(self, repo_id: str, payload_fields: List[str]) -> List[Dict[str, Any]]: ...
+    def scroll_repo(
+        self, repo_id: str, payload_fields: List[str], *, paths: Sequence[str] | None = None,
+    ) -> List[Dict[str, Any]]: ...
     def delete_paths(self, repo_id: str, paths: Iterable[str]) -> int: ...
     def upsert(self, points: List[Dict[str, Any]]) -> None: ...
     def query(self, vector: List[float], repo_id: str, limit: int, *, paths: Sequence[str] | None = None) -> List[Dict[str, Any]]: ...
     def count_chunks(self, repo_id: str) -> int: ...
     def delete_repo(self, repo_id: str) -> None: ...
     def export_points(self, repo_id: str) -> List[Dict[str, Any]]: ...
+    def iter_chunks(self, repo_id: str) -> Generator[Dict[str, Any], None, None]: ...
 
 
 LANGUAGES: Dict[str, str] = {
@@ -198,7 +201,7 @@ class SymbraidIndexer:
         self.store = store
         self.embedder = embedder
 
-    def _list_files(self, root: Path) -> List[Path]:
+    def _list_files(self, root: Path, *, paths: set[str] | None = None) -> List[Path]:
         command = [
             self.config.rg_path,
             "--files",
@@ -227,7 +230,10 @@ class SymbraidIndexer:
             raise RuntimeError(f"Unable to list project files with ripgrep: {exc}") from exc
         files: List[Path] = []
         canonical_root = root.resolve()
+        selected = {os.path.normcase(path) for path in paths} if paths is not None else None
         for relative in relative_paths:
+            if selected is not None and os.path.normcase(relative) not in selected:
+                continue
             path = root / relative
             try:
                 canonical_path = path.resolve()
@@ -456,13 +462,15 @@ class SymbraidIndexer:
             "payload": payload,
         }
 
-    def _existing_files(self, repo_id: str) -> Dict[str, List[str]]:
+    def _existing_files(self, repo_id: str, paths: Sequence[str] | None = None) -> Dict[str, List[str]]:
         existing: Dict[str, List[str]] = {}
-        for point in self.store.scroll_repo(repo_id, ["type", "path", "file_hash"]):
-            payload = point.get("payload") or {}
-            if payload.get("type") != "chunk" or not payload.get("path"):
-                continue
-            existing.setdefault(payload["path"], []).append(payload.get("file_hash", ""))
+        batches = [None] if paths is None else [paths[start:start + 256] for start in range(0, len(paths), 256)]
+        for batch in batches:
+            for point in self.store.scroll_repo(repo_id, ["type", "path", "file_hash"], paths=batch):
+                payload = point.get("payload") or {}
+                if payload.get("type") != "chunk" or not payload.get("path"):
+                    continue
+                existing.setdefault(payload["path"], []).append(payload.get("file_hash", ""))
         return existing
 
     def _finish_index(self, root: Path, repo_id: str, files: int, expected: int, revision: str) -> int:
@@ -554,9 +562,13 @@ class SymbraidIndexer:
             return {**result, "files_refreshed": len(requested_paths), "files_unchanged": 0}
         validate_metadata(metadata, repo_id, self.config)
         indexable = {
-            path.resolve().relative_to(root).as_posix(): path for path in self._list_files(root)
+            path.resolve().relative_to(root).as_posix(): path
+            for path in self._list_files(root, paths=set(requested_paths))
         }
-        existing = self._existing_files(repo_id)
+        existing = self._existing_files(repo_id, requested_paths)
+        file_count = metadata["file_count"]
+        if set(indexable) != set(existing):
+            file_count = len(self._list_files(root))
         paths_to_replace: List[str] = []
         chunks: List[Chunk] = []
         unchanged = 0
@@ -580,13 +592,14 @@ class SymbraidIndexer:
             chunks.extend(self.chunks_for_file(root, candidate, repo_id))
         revision = uuid.uuid4().hex
         self.store.upsert([
-            self._metadata_point(root, repo_id, False, len(indexable), metadata["chunk_count"], revision)
+            self._metadata_point(root, repo_id, False, file_count, metadata["chunk_count"], revision)
         ])
         points = self._points_for_chunks(chunks)
         self.store.delete_paths(repo_id, paths_to_replace)
         self.store.upsert(points)
-        retained = sum(len(existing[relative]) for relative in set(existing) - set(paths_to_replace))
-        total_chunks = self._finish_index(root, repo_id, len(indexable), retained + len(points), revision)
+        replaced = sum(len(existing.get(relative, [])) for relative in paths_to_replace)
+        expected = metadata["chunk_count"] - replaced + len(points)
+        total_chunks = self._finish_index(root, repo_id, file_count, expected, revision)
         return {
             "status": "ok",
             "project": str(root),

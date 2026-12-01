@@ -19,11 +19,11 @@
     },
     {
       "path": "docs/en/architecture.md",
-      "source_sha256": "691b02c24c90608daadec44cb8d498895cb0aebebd9a17e806aa9340dcd0952c",
+      "source_sha256": "ec4af5345090c11c7693bce371897d5a433a24a81ef6f9ee8ad1835e3642b4c1",
       "translations": {
         "ru": {
           "path": "docs/ru/architecture.md",
-          "sha256": "abd8ff89ad7055fb8cf04515a33f47a23bd324baeb4d61510919977549be4504",
+          "sha256": "e915c9d09df45206ddeef3c65555be342894eab2e7f045fddac11bad71de7ad6",
           "status": "current"
         }
       }

@@ -51,6 +51,12 @@ class StoreContract:
         self.assertEqual(self.store.query([1.0, 0.0, 0.0], "fixture", 1)[0]["payload"]["path"], "src/auth.py")
         filtered = self.store.query([1.0, 0.0, 0.0], "fixture", 1, paths=["src/cache.py"])
         self.assertEqual(filtered[0]["payload"]["path"], "src/cache.py")
+        scoped = self.store.scroll_repo("fixture", ["path"], paths=["src/cache.py"])
+        self.assertEqual([point["payload"]["path"] for point in scoped], ["src/cache.py"])
+        self.assertEqual(
+            {point["payload"]["path"] for point in self.store.iter_chunks("fixture")},
+            {"src/auth.py", "src/cache.py"},
+        )
         self.store.delete_paths("fixture", ["src/cache.py"])
         self.assertEqual(self.store.count_chunks("fixture"), 1)
         exported = self.store.export_points("fixture")
@@ -130,6 +136,9 @@ class QdrantContractTests(unittest.TestCase, StoreContract):
             root = base / "проект"
             root.mkdir()
             (root / "пример.md").write_text("Проверка переноса", encoding="utf-8")
+            for number in range(64):
+                (root / f"fixture-{number}.md").write_text(f"Transfer fixture {number}", encoding="utf-8")
+            expected_chunks = 65
             with mock.patch.dict(os.environ, {"SYMBRAID_HOME": str(base / "app")}):
                 registry = Registry()
                 settings = default_registry()
@@ -143,16 +152,21 @@ class QdrantContractTests(unittest.TestCase, StoreContract):
                     embedder.return_value.embed_documents.side_effect = lambda texts: [[1.0, 0.0, 0.0] for _ in texts]
                     service.index(str(root))
                     embedder.reset_mock()
-                    result = service.migrate_backend(str(root), "qdrant")
+                    with mock.patch.object(LanceDBStore, "export_points", side_effect=AssertionError("full export")):
+                        result = service.migrate_backend(str(root), "qdrant")
                     embedder.return_value.embed_documents.assert_not_called()
                 project, target = registry.active_source(str(root))
                 store = QdrantStore(registry.resolved_config(project, target))
                 try:
-                    self.assertEqual(result["chunks"], 1)
-                    self.assertEqual(service.status(str(root))["chunks"], 1)
+                    self.assertEqual(result["chunks"], expected_chunks)
+                    self.assertEqual(service.status(str(root))["chunks"], expected_chunks)
                     self.assertEqual(project["active_source_id"], result["to"])
+                    with mock.patch.object(QdrantStore, "export_points", side_effect=AssertionError("full export")):
+                        reverse = service.migrate_backend(str(root), "lancedb")
+                    self.assertEqual(reverse["chunks"], expected_chunks)
+                    self.assertEqual(service.status(str(root))["source_id"], reverse["to"])
                     self.assertEqual(service.use_source(str(root), original)["active_source_id"], original)
-                    self.assertEqual(service.status(str(root))["chunks"], 1)
+                    self.assertEqual(service.status(str(root))["chunks"], expected_chunks)
                 finally:
                     store._request("DELETE", f"/collections/{store.collection}", allow_404=True)
 
@@ -256,6 +270,34 @@ class IndexConsistencyTests(unittest.TestCase):
     def test_disappearing_file_is_treated_as_missing(self):
         self.assertIsNone(self.indexer._read_text(self.root / "deleted.py"))
 
+    def test_existing_file_refresh_checks_only_the_requested_path(self):
+        edited = self.root / "edited.md"
+        edited.write_text("before", encoding="utf-8")
+        (self.root / "unrelated.md").write_text("unchanged", encoding="utf-8")
+        self.indexer.index_project(str(self.root))
+        edited.write_text("after", encoding="utf-8")
+
+        with mock.patch.object(self.indexer, "_list_files", wraps=self.indexer._list_files) as list_files:
+            result = self.indexer.refresh_files(str(self.root), ["edited.md"])
+        list_files.assert_called_once_with(self.root, paths={"edited.md"})
+        self.assertEqual(result["chunks_written"], 1)
+        self.assertEqual(result["chunks_total"], 2)
+        self.assertEqual(self.indexer.index_status(str(self.root))["metadata"]["file_count"], 2)
+
+    def test_file_additions_and_deletions_refresh_the_file_total(self):
+        original = self.root / "original.md"
+        original.write_text("before", encoding="utf-8")
+        self.indexer.index_project(str(self.root))
+        other = self.root / "other.md"
+        other.write_text("new file", encoding="utf-8")
+        self.indexer.refresh_files(str(self.root), [other.name])
+        self.assertEqual(self.indexer.index_status(str(self.root))["metadata"]["file_count"], 2)
+        original.unlink()
+        self.indexer.refresh_files(str(self.root), [original.name])
+        status = self.indexer.index_status(str(self.root))
+        self.assertEqual(status["metadata"]["file_count"], 1)
+        self.assertEqual(status["chunks"], 1)
+
     def test_status_reads_only_metadata_and_exact_count_from_qdrant(self):
         repo_id = repo_identity(self.root)
         store = QdrantStore(config("qdrant", "fixture"))
@@ -311,6 +353,20 @@ class SafetyTests(unittest.TestCase):
             self.assertEqual(Embedder(cfg).embed_query("query"), [1.0, 0.0, 0.0])
         self.assertEqual(opener.open.call_count, 2)
         sleep.assert_called_once()
+
+    def test_fastembed_reuses_a_loaded_model_between_embedder_instances(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Config.from_mapping({
+                "model_cache": directory, "embedding_model": "local-fixture", "embedding_dimension": 3,
+            })
+            vector = mock.Mock()
+            vector.tolist.return_value = [1.0, 0.0, 0.0]
+            with mock.patch("fastembed.TextEmbedding") as loader:
+                loader.return_value.embed.return_value = [vector]
+                self.assertEqual(Embedder(cfg).embed_query("one"), [1.0, 0.0, 0.0])
+                self.assertEqual(Embedder(cfg).embed_query("two"), [1.0, 0.0, 0.0])
+            loader.assert_called_once()
+
     def test_permanent_embedding_http_error_is_not_retried_or_leaked(self):
         cfg = Config.from_mapping({
             "embedding_provider": "openai-compatible",

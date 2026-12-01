@@ -6,7 +6,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Generator, Iterable, List, Optional, Sequence
 
 from .config import Config
 from .network import parse_retry_after
@@ -105,13 +105,28 @@ class QdrantStore:
                 {"field_name": field, "field_schema": "keyword"},
             )
 
-    def scroll_repo(self, repo_id: str, payload_fields: List[str], with_vector: bool = False) -> List[Dict[str, Any]]:
-        points: List[Dict[str, Any]] = []
+    def scroll_repo(
+        self, repo_id: str, payload_fields: List[str], with_vector: bool = False,
+        *, paths: Sequence[str] | None = None,
+    ) -> List[Dict[str, Any]]:
+        return list(self._scroll_points(repo_id, payload_fields, with_vector, paths=paths))
+
+    def _scroll_points(
+        self, repo_id: str, payload_fields: List[str], with_vector: bool,
+        *, paths: Sequence[str] | None = None, chunks_only: bool = False,
+    ) -> Generator[Dict[str, Any], None, None]:
+        must: List[Dict[str, Any]] = [{"key": "repo_id", "match": {"value": repo_id}}]
+        if chunks_only:
+            must.append({"key": "type", "match": {"value": "chunk"}})
+        if paths is not None:
+            if not paths:
+                return
+            must.append({"key": "path", "match": {"any": list(paths)}})
         offset: Any = None
         while True:
             body: Dict[str, Any] = {
-                "filter": {"must": [{"key": "repo_id", "match": {"value": repo_id}}]},
-                "limit": 256,
+                "filter": {"must": must},
+                "limit": 64 if with_vector else 256,
                 "with_payload": True if with_vector and not payload_fields else payload_fields,
                 "with_vector": with_vector,
             }
@@ -120,11 +135,13 @@ class QdrantStore:
             result = self._request(
                 "POST", f"/collections/{self.collection}/points/scroll", body
             )["result"]
-            points.extend(result.get("points", []))
+            yield from result.get("points", [])
             offset = result.get("next_page_offset")
             if offset is None:
                 break
-        return points
+
+    def iter_chunks(self, repo_id: str) -> Generator[Dict[str, Any], None, None]:
+        yield from self._scroll_points(repo_id, [], True, chunks_only=True)
 
     def get_metadata(self, repo_id: str) -> Optional[Dict[str, Any]]:
         response = self._request(
