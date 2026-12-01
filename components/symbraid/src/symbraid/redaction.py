@@ -92,4 +92,11 @@ def error_payload(error: BaseException) -> dict[str, str]:
 
 def write_json(value: Any, *, stream: TextIO | None = None, indent: int | None = None) -> None:
     destination = stream or sys.stdout
-    destination.write(json.dumps(redact_for_output(value), ensure_ascii=False, indent=indent) + "\n")
+    line = json.dumps(redact_for_output(value), ensure_ascii=False, indent=indent) + "\n"
+    raw = getattr(destination, "buffer", None)
+    if raw is None:
+        destination.write(line)
+    else:
+        destination.flush()
+        raw.write(line.encode("utf-8", errors="backslashreplace"))
+    destination.flush()

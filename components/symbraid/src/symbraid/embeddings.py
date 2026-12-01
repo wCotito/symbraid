@@ -1,15 +1,27 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
-from email.utils import parsedate_to_datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, List
 
 from .config import Config
+from .network import parse_retry_after as _parse_retry_after
+
+
+_FASTEMBED_LOCK = threading.Lock()
+
+
+@lru_cache(maxsize=1)
+def _load_fastembed_model(model_name: str, cache_dir: Path):
+    from fastembed import TextEmbedding
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return TextEmbedding(model_name=model_name, cache_dir=str(cache_dir))
 
 
 class EmbeddingError(RuntimeError):
@@ -29,28 +41,9 @@ class TransientEmbeddingError(EmbeddingError):
         self.retry_after_seconds = retry_after_seconds
 
 
-def _parse_retry_after(value: str | None, now: datetime | None = None) -> float | None:
-    if not value:
-        return None
-    value = value.strip()
-    try:
-        return max(0.0, float(value))
-    except ValueError:
-        pass
-    try:
-        target = parsedate_to_datetime(value)
-    except (TypeError, ValueError, OverflowError):
-        return None
-    if target.tzinfo is None:
-        target = target.replace(tzinfo=timezone.utc)
-    current = now or datetime.now(timezone.utc)
-    return max(0.0, (target - current).total_seconds())
-
-
 class Embedder:
     def __init__(self, config: Config):
         self.config = config
-        self._model = None
 
     @property
     def dimension(self) -> int:
@@ -61,21 +54,11 @@ class Embedder:
             return ("query: " if query else "passage: ") + text
         return text
 
-    def _fastembed_model(self):
-        if self._model is None:
-            from fastembed import TextEmbedding
-
-            self.config.model_cache.mkdir(parents=True, exist_ok=True)
-            self._model = TextEmbedding(
-                model_name=self.config.embedding_model,
-                cache_dir=str(self.config.model_cache),
-            )
-        return self._model
-
     def _fastembed(self, texts: List[str], query: bool) -> List[List[float]]:
-        model = self._fastembed_model()
         prepared = [self._prefix(text, query) for text in texts]
-        vectors = [vector.tolist() for vector in model.embed(prepared, batch_size=self.config.batch_size)]
+        with _FASTEMBED_LOCK:
+            model = _load_fastembed_model(self.config.embedding_model, self.config.model_cache.resolve())
+            vectors = [vector.tolist() for vector in model.embed(prepared, batch_size=self.config.batch_size)]
         self._validate_vectors(vectors)
         return vectors
 

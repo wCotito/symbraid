@@ -38,7 +38,7 @@ extension_root="$repo_root/extensions/vscode-symbraid"
 [[ -f "$component_root/pyproject.toml" ]] || die "Symbraid component was not found: $component_root"
 
 if command -v symbraid >/dev/null 2>&1; then
-    symbraid --help
+    symbraid --version
 elif command -v uv >/dev/null 2>&1; then
     uv tool run --from "$component_root" symbraid --help
 else
@@ -48,7 +48,7 @@ fi
 command -v uv >/dev/null 2>&1 || die 'uv is required to run the editable Symbraid component tests.'
 (
     cd -- "$component_root"
-    uv run --project "$component_root" python -m unittest discover -s tests -v
+    uv run --locked --extra dev --project "$component_root" python -m unittest discover -s tests -v
 )
 
 python_bin="$(command -v python3 || command -v python || true)"
@@ -63,7 +63,7 @@ run_plugin_validator() {
     if "$python_bin" -c 'import yaml' >/dev/null 2>&1; then
         "$python_bin" "$plugin_validator" "$plugin_path"
     else
-        uv run --with PyYAML --with jsonschema --python 3.10 python "$plugin_validator" "$plugin_path"
+        uv run --with PyYAML --with jsonschema --python 3.11 python "$plugin_validator" "$plugin_path"
     fi
 }
 
@@ -72,7 +72,7 @@ run_skill_validator() {
     if "$python_bin" -c 'import yaml' >/dev/null 2>&1; then
         "$python_bin" "$skill_validator" "$skill_path"
     else
-        uv run --with PyYAML --python 3.10 python "$skill_validator" "$skill_path"
+        uv run --with PyYAML --python 3.11 python "$skill_validator" "$skill_path"
     fi
 }
 
@@ -92,7 +92,7 @@ if [[ "$skip_extension" -eq 0 ]]; then
         "$node_bin" --check executable.js
         "$node_bin" --check managePanel.js
         "$node_bin" --check media/manage.js
-        "$node_bin" -e "const p=require('./package.json'); if (p.name !== 'symbraid' || p.publisher !== 'symbraid' || p.version !== '0.4.1') process.exit(1)"
+        "$node_bin" -e "const p=require('./package.json'); if (p.name !== 'symbraid' || p.publisher !== 'symbraid' || p.version !== '0.5.0') process.exit(1)"
     )
     installed_extensions="$("$code_bin" --list-extensions --show-versions)"
     printf '%s\n' "$installed_extensions" | grep -Eiq '(^|[[:space:]])symbraid[.]symbraid(@|$)' ||
@@ -100,7 +100,8 @@ if [[ "$skip_extension" -eq 0 ]]; then
 fi
 
 if [[ "$skip_mcp" -eq 0 ]]; then
-    uv run --project "$component_root" python "$repo_root/scripts/verify_mcp.py"
+    uv run --locked --project "$component_root" python "$repo_root/scripts/verify_mcp.py" --diagnostics
+    uv run --locked --project "$component_root" python "$repo_root/scripts/verify_mcp.py"
 fi
 
 printf '%s\n' 'Symbraid verification completed.'

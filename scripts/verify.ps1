@@ -37,7 +37,7 @@ function Invoke-PluginValidator {
     }
     if (Test-CommandAvailable 'uv') {
         Invoke-Checked 'uv' @(
-            'run', '--with', 'PyYAML', '--with', 'jsonschema', '--python', '3.10',
+            'run', '--with', 'PyYAML', '--with', 'jsonschema', '--python', '3.11',
             'python', $validator, $PluginPath
         )
         return
@@ -54,7 +54,7 @@ if (-not (Test-Path -LiteralPath (Join-Path $componentRoot 'pyproject.toml'))) {
 }
 
 if (Test-CommandAvailable 'symbraid') {
-    Invoke-Checked 'symbraid' @('--help')
+    Invoke-Checked 'symbraid' @('--version')
 } elseif (Test-CommandAvailable 'uv') {
     Invoke-Checked 'uv' @('tool', 'run', '--from', $componentRoot, 'symbraid', '--help')
 } else {
@@ -64,7 +64,7 @@ if (Test-CommandAvailable 'symbraid') {
 if (Test-CommandAvailable 'uv') {
     Push-Location $componentRoot
     try {
-        Invoke-Checked 'uv' @('run', '--project', $componentRoot, 'python', '-m', 'unittest', 'discover', '-s', 'tests', '-v')
+        Invoke-Checked 'uv' @('run', '--locked', '--extra', 'dev', '--project', $componentRoot, 'python', '-m', 'unittest', 'discover', '-s', 'tests', '-v')
     } finally {
         Pop-Location
     }
@@ -85,7 +85,7 @@ if (-not $SkipExtension) {
             Invoke-Checked 'node' @('--check', (Join-Path $extensionRoot $source))
         }
         $package = Get-Content -LiteralPath (Join-Path $extensionRoot 'package.json') -Raw | ConvertFrom-Json
-        if ($package.name -ne 'symbraid' -or $package.publisher -ne 'symbraid' -or $package.version -ne '0.4.1') {
+        if ($package.name -ne 'symbraid' -or $package.publisher -ne 'symbraid' -or $package.version -ne '0.5.0') {
             throw 'The VS Code extension package identity or version is not the expected Symbraid release.'
         }
         $installed = (& code.cmd --list-extensions --show-versions | Out-String)
@@ -114,7 +114,7 @@ if (Test-CommandAvailable 'python') {
 if ($yamlAvailable) {
     Invoke-Checked 'python' @($skillValidator, (Join-Path $repoRoot 'plugins\symbraid-search\skills\symbraid-search'))
 } elseif (Test-CommandAvailable 'uv') {
-    Invoke-Checked 'uv' @('run', '--with', 'PyYAML', '--python', '3.10', 'python', $skillValidator, (Join-Path $repoRoot 'plugins\symbraid-search\skills\symbraid-search'))
+    Invoke-Checked 'uv' @('run', '--with', 'PyYAML', '--python', '3.11', 'python', $skillValidator, (Join-Path $repoRoot 'plugins\symbraid-search\skills\symbraid-search'))
 } else {
     throw 'PyYAML is unavailable. Install it in the verification environment or install uv.'
 }
@@ -123,7 +123,9 @@ if (-not $SkipMcp) {
     if (-not (Test-CommandAvailable 'uv')) {
         throw 'uv is required for the MCP handshake because the Symbraid project declares the MCP dependency.'
     }
-    Invoke-Checked 'uv' @('run', '--project', $componentRoot, 'python', (Join-Path $repoRoot 'scripts\verify_mcp.py'))
+    $mcpVerifier = Join-Path $repoRoot 'scripts\verify_mcp.py'
+    Invoke-Checked 'uv' @('run', '--locked', '--project', $componentRoot, 'python', $mcpVerifier, '--diagnostics')
+    Invoke-Checked 'uv' @('run', '--locked', '--project', $componentRoot, 'python', $mcpVerifier)
 }
 
 Write-Host 'Symbraid verification completed.'

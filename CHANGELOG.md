@@ -6,6 +6,40 @@ release has been published.
 
 ## [Unreleased]
 
+### Fixed
+
+- Recover incomplete indexes, validate the active revision during search,
+  and apply path filters before ranking.
+- Preserve pending watcher updates after transient Qdrant failures. Serialize
+  source changes with indexing and retain the prior source for rollback.
+- Use UTF-8 for CLI JSON and report the installed CLI and Codex transport
+  configuration during verification.
+
+### Performance
+
+- Check only the affected paths and their stored chunks for ordinary file
+  updates. Recount project files when indexed paths are added or removed.
+- Reuse a loaded FastEmbed model in the process and transfer vectors between
+  stores in bounded batches.
+
+## [0.5.0] - 2026-12-01
+
+### Changed
+
+- Python 3.11 or newer is required. The installer selects a compatible
+  interpreter for the core, including the default FastEmbed provider.
+
+### Security
+
+- Upgrade Pillow, filelock and certifi in the Python runtime, and MSAL,
+  minimatch and qs in the VSIX build. Python and npm audits report independently.
+- Raise the published MCP, PyJWT, and urllib3 dependency floors and update both
+  lockfiles to address the 32 open Dependabot alerts recorded on 2026-10-20.
+  Replace the VSIX build dependency tree with vsce 4; building the optional
+  extension now requires Node.js 22.12.0 or newer. The VS Code runtime minimum is unchanged.
+- Audit the complete Python lockfile across platform variants and extras, and
+  all npm development dependencies, on every security workflow run.
+
 ## [0.4.1] - 2026-10-20
 
 ### Fixed

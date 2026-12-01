@@ -537,6 +537,81 @@ class SettingsTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+    def test_used_embedding_profile_requires_new_identity(self):
+        args = Namespace(profile_id="default-code", model="another-model")
+        with self.assertRaisesRegex(ValueError, "new embedding profile"):
+            profile_set(self.registry, args)
+        current = self.registry.load()["profiles"]["default-code"]
+        self.assertEqual(current["model"], "jinaai/jina-embeddings-v2-base-code")
+
+    def test_use_source_requires_matching_actual_chunk_count(self):
+        path = str(self.project_root)
+        metadata = {
+            "repo_id": project_id(path), "schema_version": 1, "indexing_complete": True,
+            "embedding_provider": "fastembed", "embedding_model": "jinaai/jina-embeddings-v2-base-code",
+            "embedding_dimension": 768, "chunk_count": 8,
+        }
+        with mock.patch("symbraid.service.SymbraidIndexer") as indexer:
+            indexer.return_value.index_status.return_value = {"indexed": True, "metadata": metadata, "chunks": 7}
+            with self.assertRaisesRegex(RuntimeError, "chunk count"):
+                self.service.use_source(path, self.original_source_id)
+
+    def test_refresh_locks_project_before_selecting_active_source(self):
+        from symbraid.locking import ProjectLock
+        from symbraid.paths import app_paths
+
+        path = str(self.project_root)
+        active = self.service._active
+
+        def verify_lock(project_path):
+            contender = ProjectLock(app_paths().locks, project_id(path), 0.0)
+            try:
+                with self.assertRaises(TimeoutError):
+                    contender.acquire()
+            finally:
+                contender.release()
+            return active(project_path)
+
+        with mock.patch.object(self.service, "_active", side_effect=verify_lock), mock.patch(
+            "symbraid.service.SymbraidIndexer"
+        ) as indexer:
+            indexer.return_value.refresh_files.return_value = {"status": "ok"}
+            self.service.refresh(path, ["changed.py"])
+        indexer.return_value.refresh_files.assert_called_once()
+
+    def test_migration_with_a_new_qdrant_key_preserves_source_credentials(self):
+        path = str(self.project_root)
+        project, source = self.registry.active_source(path)
+        old_reference = f"qdrant:project:{project_id(path)}"
+        source["backend"] = "qdrant"
+        source["location"] = {
+            "url": "http://127.0.0.1:8111", "collection": "old-fixture", "secret_ref": old_reference,
+        }
+        self.registry.update_project(path, project)
+        new_settings = {
+            "backend": "qdrant", "qdrant_url": "http://127.0.0.1:8222",
+            "qdrant_api_key": "new-fixture",
+        }
+        payload = prepare_project_payload(self.registry, path, new_settings)
+        plan = self.service.plan_settings(path, payload)
+        self.assertEqual(plan["impact"], "transfer")
+        keyring = fake_keyring({(SERVICE, old_reference): "old-fixture"})
+        target = mock.Mock()
+        target.get_metadata.return_value = None
+        target.count_chunks.return_value = 0
+
+        def verify_credentials(project, source, target_config, target_store):
+            self.assertEqual(self.service._config(project, source).qdrant_api_key, "old-fixture")
+            self.assertEqual(target_config.qdrant_api_key, "new-fixture")
+            return 0
+
+        with mock.patch.dict(sys.modules, {"keyring": keyring}), mock.patch.object(
+            self.service, "_store", return_value=target
+        ), mock.patch.object(self.service, "_transfer", side_effect=verify_credentials):
+            self.service.apply_project_settings(path, {**payload, "plan_hash": plan["plan_hash"]},
+                                                secret_update=SecretUpdate(old_reference, "new-fixture"))
+        self.assertEqual(keyring.credentials[(SERVICE, old_reference)], "old-fixture")
+
     def test_invalid_profile_dimension_does_not_write_secret(self):
         args = Namespace(
             profile_id="invalid", display_name=None, scope=None, project_id=None,
@@ -705,9 +780,18 @@ class SettingsTests(unittest.TestCase):
         payload = {"embedding_profile": "remote"}
         plan = self.service.plan_settings(str(self.project_root), payload)
         fake_store = mock.Mock()
+        fake_store.get_metadata.return_value = None
+        fake_store.count_chunks.return_value = 0
         indexer = mock.Mock()
         indexer.index_project.return_value = {"chunks_total": 7}
-        indexer.index_status.return_value = {"indexed": True, "metadata": {"indexing_complete": True}}
+        indexer.index_status.return_value = {
+            "indexed": True, "chunks": 7,
+            "metadata": {
+                "repo_id": project_id(str(self.project_root)), "indexing_complete": True, "schema_version": 1,
+                "embedding_provider": "openai-compatible", "embedding_model": "remote",
+                "embedding_dimension": 1024, "chunk_count": 7,
+            },
+        }
         with mock.patch.object(self.service, "_store", return_value=fake_store), mock.patch("symbraid.service.SymbraidIndexer", return_value=indexer):
             result = self.service.apply_project_settings(str(self.project_root), {**payload, "plan_hash": plan["plan_hash"]})
         project = self.registry.project(str(self.project_root))
@@ -730,6 +814,8 @@ class SettingsTests(unittest.TestCase):
         key = (SERVICE, reference)
         keyring = fake_keyring({key: "old-secret"})
         fake_store = mock.Mock()
+        fake_store.get_metadata.return_value = None
+        fake_store.count_chunks.return_value = 0
         indexer = mock.Mock(); indexer.index_project.side_effect = RuntimeError("fixture failure")
         with mock.patch.dict(sys.modules, {"keyring": keyring}), mock.patch.object(
             self.service, "_store", return_value=fake_store

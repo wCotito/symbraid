@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Download pinned mcp-publisher
         env:
           MCP_PUBLISHER_VERSION: v1.7.9
@@ -46,7 +46,7 @@ jobs:
           - ubuntu-latest
           - windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -68,10 +68,10 @@ jobs:
     name: Build VSIX (no publish)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: "22"
           cache: npm
           cache-dependency-path: extensions/vscode-symbraid/package-lock.json
       - name: Build VSIX without publishing
@@ -93,7 +93,7 @@ jobs:
       - mcp-registry
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"

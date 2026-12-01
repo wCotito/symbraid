@@ -13,7 +13,7 @@ jobs:
     name: Documentation, links, and package
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -29,6 +29,14 @@ jobs:
         run: |
           python -m pip install --upgrade build
           python -m build components/symbraid --outdir dist/documentation-smoke
+      - name: Install published wheel requirements with pip
+        run: |
+          python -m venv "$RUNNER_TEMP/symbraid-wheel"
+          wheel_python="$RUNNER_TEMP/symbraid-wheel/bin/python"
+          "$wheel_python" -m pip install dist/documentation-smoke/*.whl
+          "$wheel_python" -m pip check
+          "$wheel_python" -m symbraid --version
+          SYMBRAID_COMMAND="$RUNNER_TEMP/symbraid-wheel/bin/symbraid" "$wheel_python" scripts/verify_mcp.py
 
   mcp-registry:
     name: MCP Registry manifest validation (no publish)
@@ -36,7 +44,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Download pinned mcp-publisher
         env:
           MCP_PUBLISHER_VERSION: v1.7.9
@@ -64,12 +72,11 @@ jobs:
           - ubuntu-latest
           - windows-latest
         python:
-          - "3.10"
           - "3.11"
           - "3.12"
           - "3.13"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
@@ -81,33 +88,26 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y ripgrep
-      - name: Install core and test dependencies (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
+      - name: Install locked core and test dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".\components\symbraid[dev]"
-      - name: Install core and test dependencies (POSIX)
-        if: runner.os != 'Windows'
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "./components/symbraid[dev]"
+          python -m pip install uv==0.11.15
+          uv sync --project components/symbraid --locked --extra dev --python "${{ matrix.python }}"
       - name: Run real MCP stdio handshake
-        run: python scripts/verify_mcp.py
+        run: uv run --project components/symbraid --no-sync python scripts/verify_mcp.py
       - name: Run real MCP HTTP handshake
-        run: python scripts/verify_mcp.py --transport streamable-http
+        run: uv run --project components/symbraid --no-sync python scripts/verify_mcp.py --transport streamable-http
       - name: Run Codex HTTP helper tests
         if: runner.os == 'Windows' && matrix.python == '3.13'
         shell: pwsh
-        run: python -m unittest scripts.test_configure_codex_http_mcp
+        run: uv run --project components/symbraid --no-sync python -m unittest scripts.test_configure_codex_http_mcp
       - name: Run core and LanceDB contract tests
-        run: python -m unittest discover -s components/symbraid/tests -p "test_*.py"
+        run: uv run --project components/symbraid --no-sync python -m unittest discover -s components/symbraid/tests -p "test_*.py"
       - name: MCP read-only conformance check
         run: python -c "from pathlib import Path; s=Path('components/symbraid/src/symbraid/mcp_server.py').read_text(encoding='utf-8'); assert s.count('@server.tool()') == 3; assert not any(('def '+n) in s for n in ('index_project','refresh_files','remove_project'))"
       - name: Check version consistency
         run: python scripts/check_versions.py
       - name: Build Python wheel and sdist
-        run: python -m build components/symbraid --outdir dist/core
+        run: uv run --project components/symbraid --no-sync python -m build components/symbraid --outdir dist/core
 
   qdrant:
     name: Qdrant integration (Ubuntu)
@@ -118,7 +118,7 @@ jobs:
         ports:
           - 18133:6333
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-python@v7
         with:
           python-version: "3.11"
@@ -128,23 +128,29 @@ jobs:
           sudo apt-get install -y ripgrep
       - name: Wait for Qdrant readiness
         run: curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors http://127.0.0.1:18133/readyz
-      - name: Install core and test dependencies
+      - name: Install locked core and test dependencies
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e "./components/symbraid[dev]"
+          python -m pip install uv==0.11.15
+          uv sync --project components/symbraid --locked --extra dev --python 3.11
       - name: Run Qdrant and core integration tests
         env:
           SYMBRAID_QDRANT_URL: http://127.0.0.1:18133
-        run: python -m unittest discover -s components/symbraid/tests -p "test_*.py"
+        run: uv run --project components/symbraid --no-sync python -m unittest discover -s components/symbraid/tests -p "test_*.py"
 
   vscode:
-    name: VS Code extension checks
+    name: VS Code extension checks (Node ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node:
+          - "22.12.0"
+          - "22"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
-          node-version: "20"
+          node-version: ${{ matrix.node }}
           cache: npm
           cache-dependency-path: extensions/vscode-symbraid/package-lock.json
       - uses: actions/setup-python@v7

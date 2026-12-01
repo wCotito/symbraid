@@ -66,6 +66,12 @@ class SecretTests(unittest.TestCase):
 
 
 class WatcherTests(unittest.TestCase):
+    def test_status_of_missing_watcher_does_not_create_lock_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_dir = Path(directory) / "missing"
+            self.assertFalse(watcher_status(lock_dir, "fixture")["running"])
+            self.assertFalse(lock_dir.exists())
+
     def test_duplicate_lease_and_status(self):
         with tempfile.TemporaryDirectory() as directory:
             lock_dir = Path(directory)
@@ -144,6 +150,12 @@ class WatcherTests(unittest.TestCase):
                 self.upserts = []
             def ensure_collection(self):
                 pass
+            def get_metadata(self, repo_id):
+                return {
+                    "repo_id": repo_id, "schema_version": 1, "indexing_complete": True,
+                    "embedding_provider": "fastembed", "embedding_model": "jinaai/jina-embeddings-v2-base-code",
+                    "embedding_dimension": 3, "chunk_count": 1, "file_count": 1,
+                }
             def upsert(self, points):
                 self.upserts.extend(points)
             def count_chunks(self, repo_id):

@@ -8,22 +8,22 @@
   "files": [
     {
       "path": "docs/en/README.md",
-      "source_sha256": "766a238a45a00416d4b1d05a70df5cb2ee01dc9b35d9d8e6249b0619f51901be",
+      "source_sha256": "520d45349fda47bfa8dd4326b46a415ebb8900e51d4abb2b22f165a2774682db",
       "translations": {
         "ru": {
           "path": "docs/ru/README.md",
-          "sha256": "707413c057961cdb21d8af72b65ed8297edace6777dabd455e7ab1eb059fa4ec",
+          "sha256": "da1d01ee734407e01177cd54ecf1169cf8e0d4bcb1156dabb8a0790434f5f36e",
           "status": "current"
         }
       }
     },
     {
       "path": "docs/en/architecture.md",
-      "source_sha256": "5ec861296c64d208918c5a2e6c166085af9046f39192e31c8c62c57c4d182061",
+      "source_sha256": "ec4af5345090c11c7693bce371897d5a433a24a81ef6f9ee8ad1835e3642b4c1",
       "translations": {
         "ru": {
           "path": "docs/ru/architecture.md",
-          "sha256": "7af97d7a84d6227d33b3b649d03fe857b93bee2fc919b7602592667c6470c025",
+          "sha256": "e915c9d09df45206ddeef3c65555be342894eab2e7f045fddac11bad71de7ad6",
           "status": "current"
         }
       }
@@ -63,11 +63,11 @@
     },
     {
       "path": "docs/en/installation.md",
-      "source_sha256": "f11ff753c2ae91bc7117d705aaecd9c7a24e12678e7cdcf7e6defa31e058ca5c",
+      "source_sha256": "9e84fbe7fb6d1d7d6ef286263acc8d5845aa536f0a26d89e4d8043ba44537a34",
       "translations": {
         "ru": {
           "path": "docs/ru/installation.md",
-          "sha256": "8c87575021396a5c11358bdabebd6530437afeec91e7ed2090188d4bb9c2b25a",
+          "sha256": "01bcd284518ba45e8f45e6a0651f2d375be766d0e521a23493342b36cdb8c749",
           "status": "current"
         }
       }
@@ -118,11 +118,11 @@
     },
     {
       "path": "docs/en/operations/troubleshooting.md",
-      "source_sha256": "8019d785a970461c54273c1fd9b732cb5bf6d312cb103ddabdd29a600f070702",
+      "source_sha256": "384c4d625e13aef75039726c3ae85183947fceae51fefae9b10b7e3632829175",
       "translations": {
         "ru": {
           "path": "docs/ru/operations/troubleshooting.md",
-          "sha256": "6fb52d9041cf039208da7e9a93c61ed367225336f07edcda349bb4caa8506c68",
+          "sha256": "d0ded95a11a924a0eddb4c5f0398ad7e9ea972ac6957d8797088b00fd77964fd",
           "status": "current"
         }
       }
@@ -140,11 +140,11 @@
     },
     {
       "path": "docs/en/project/contributing.md",
-      "source_sha256": "b17b200fab58c227861ceb3aa1c74869bdc7ac8b6a96c3800cd974df6975161f",
+      "source_sha256": "aa3dd6028c94ea048ac04083b219c475a3cc13d42f38d101706bd8aba3369556",
       "translations": {
         "ru": {
           "path": "docs/ru/project/contributing.md",
-          "sha256": "b7917bb207353798ab12d481aa947102c319b64fd52824045ca5a8e5738efb26",
+          "sha256": "034f20f047f04e0dd1da9fe850cd8be60351169f14cdd2387a605cb018a93b6a",
           "status": "current"
         }
       }
@@ -178,6 +178,17 @@
         "ru": {
           "path": "docs/ru/project/security.md",
           "sha256": "09381d982991243480b9eb6e8e4ad0311e744682089b163954afa2a101a17461",
+          "status": "current"
+        }
+      }
+    },
+    {
+      "path": "docs/en/reviews/dependency-security.md",
+      "source_sha256": "e4066e467bc3235dbe635d19f5415225128d74db170d3b471181cd7ff9c4ec0d",
+      "translations": {
+        "ru": {
+          "path": "docs/ru/reviews/dependency-security.md",
+          "sha256": "3cf6bbec5858ebab866a00d8728ad3a4bb09118ee8d9187feadaaf599ab555de",
           "status": "current"
         }
       }

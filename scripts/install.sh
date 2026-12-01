@@ -43,19 +43,23 @@ extension_root="$repo_root/extensions/vscode-symbraid"
 [[ -f "$component_root/pyproject.toml" ]] || die "Symbraid component was not found: $component_root"
 
 tool=''
+python_request="${SYMBRAID_PYTHON:->=3.11}"
 if command -v uv >/dev/null 2>&1; then
     tool=uv
-    uv tool install --editable --force "$component_root"
+    uv tool install --python "$python_request" --editable --force "$component_root"
 elif command -v pipx >/dev/null 2>&1; then
     tool=pipx
-    pipx install --editable --force "$component_root"
+    python_bin="${SYMBRAID_PYTHON:-python3}"
+    python_path="$("$python_bin" -c 'import sys; sys.version_info >= (3, 11) or sys.exit(1); print(sys.executable)')" ||
+        die 'Python 3.11 or newer is required. Set SYMBRAID_PYTHON to a compatible executable.'
+    pipx install --python "$python_path" --editable --force "$component_root"
 else
     die 'Neither uv nor pipx was found. Install uv or pipx, then run this script again.'
 fi
 if command -v symbraid >/dev/null 2>&1; then
     symbraid --help
 elif [[ "$tool" == uv ]]; then
-    uv tool run --from "$component_root" symbraid --help
+    uv tool run --python "$python_request" --from "$component_root" symbraid --help
 else
     die 'Symbraid was installed, but its executable is not on PATH. Refresh PATH and retry.'
 fi
@@ -67,10 +71,12 @@ if [[ "$skip_extension" -eq 0 ]]; then
     code_bin="$(command -v code || command -v code.cmd || true)"
     [[ -n "$npm_bin" && -n "$npx_bin" && -n "$node_bin" && -n "$code_bin" ]] ||
         die 'npm, npx, node, and code are required for extension installation; use --skip-extension to omit it.'
+    "$node_bin" -e 'const [major, minor] = process.versions.node.split(/[.]/).map(Number); if (major < 22 || (major === 22 && minor < 12)) process.exit(1)' ||
+        die 'Node.js 22.12.0 or newer is required to build the extension; use --skip-extension to omit it.'
     [[ -f "$extension_root/package.json" ]] || die "Symbraid VS Code extension was not found: $extension_root"
     extension_version="$(
         cd -- "$extension_root"
-        "$node_bin" -p "const p=require('./package.json'); if (p.name !== 'symbraid' || p.publisher !== 'symbraid' || p.version !== '0.4.1') process.exit(1); p.version"
+        "$node_bin" -p "const p=require('./package.json'); if (p.name !== 'symbraid' || p.publisher !== 'symbraid' || p.version !== '0.5.0') process.exit(1); p.version"
     )" || die 'The VS Code extension package identity or version is not the expected Symbraid release.'
     tmp_base="$(printenv TMPDIR || true)"
     [[ -n "$tmp_base" ]] || tmp_base=/tmp

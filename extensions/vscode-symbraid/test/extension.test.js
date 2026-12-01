@@ -4,12 +4,14 @@ const os = require('os');
 const path = require('path');
 const childProcess = require('child_process');
 const { EventEmitter } = require('events');
+const { PassThrough } = require('stream');
 const manifest = require('../package.json');
 const { resolveExecutablePath } = require('../executable');
 const {
   Controller,
   appendDiagnosticTail,
   commandError,
+  runCommand,
   spawnSymbraid,
   terminateChild,
   watcherDetails,
@@ -17,7 +19,7 @@ const {
 
 assert.strictEqual(manifest.name, 'symbraid');
 assert.strictEqual(manifest.publisher, 'symbraid');
-assert.strictEqual(manifest.version, '0.4.1');
+assert.strictEqual(manifest.version, '0.5.0');
 assert.ok(manifest.contributes.configuration.properties['symbraid.executablePath']);
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'symbraid-extension-'));
@@ -360,6 +362,24 @@ function stubbornChild(forceDelayMs) {
   assert.ok(Date.now() - stopStarted >= 10, 'stopWatch must await child exit before returning');
   assert.strictEqual(controller.processes.has(key), false);
   assert.strictEqual(controller.states.get(key).mode, 'stopped');
+
+  const utf8Child = new EventEmitter();
+  utf8Child.stdout = new PassThrough();
+  utf8Child.stderr = new PassThrough();
+  utf8Child.stdin = { end() {} };
+  childProcess.spawn = () => utf8Child;
+  try {
+    const response = runCommand('symbraid', ['status'], temp);
+    const payload = { project: 'Репозиторий' };
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8');
+    const split = encoded.indexOf(Buffer.from('Р')) + 1;
+    utf8Child.stdout.write(encoded.subarray(0, split));
+    utf8Child.stdout.end(encoded.subarray(split));
+    utf8Child.emit('close', 0);
+    assert.deepStrictEqual(await response, payload);
+  } finally {
+    childProcess.spawn = originalSpawn;
+  }
 
   console.log('Symbraid extension tests passed');
 })().catch((error) => {

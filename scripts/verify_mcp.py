@@ -6,18 +6,21 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import secrets
+import shutil
 import socket
 import subprocess
+import sys
+import tomllib
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
-from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
-
-
 EXPECTED_TOOLS = {"semantic_search", "index_status", "list_index_sources"}
+CANONICAL_PLUGIN = "symbraid-search@symbraid"
+MCP_SERVER = "io.github.wcotito/symbraid"
 
 
 def _command() -> str:
@@ -27,7 +30,61 @@ def _command() -> str:
     return command
 
 
+def diagnostics(codex_config: Path) -> dict[str, Any]:
+    executable = shutil.which(_command())
+    version = None
+    if executable:
+        try:
+            probe = subprocess.run([executable, "--version"], capture_output=True, timeout=10)
+            match = re.fullmatch(rb"symbraid ([0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*)", probe.stdout.strip())
+            if probe.returncode == 0 and match:
+                version = match[1].decode("ascii")
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    codex: dict[str, Any] = {"config": "present", "transport": "unconfigured"}
+    try:
+        with codex_config.open("rb") as stream:
+            config = tomllib.load(stream)
+        plugin = config.get("plugins", {}).get(CANONICAL_PLUGIN, {})
+        standalone = config.get("mcp_servers", {}).get(MCP_SERVER, {})
+        bundled = plugin.get("mcp_servers", {}).get(MCP_SERVER, {})
+        marketplace = config.get("marketplaces", {}).get("symbraid", {})
+        codex["canonical_plugin_enabled"] = bool(plugin.get("enabled"))
+        codex["legacy_plugin_enabled"] = any(
+            name.startswith("symbraid-search@") and name != CANONICAL_PLUGIN and entry.get("enabled")
+            for name, entry in config.get("plugins", {}).items()
+        )
+        codex["marketplace_configured"] = bool(marketplace)
+        if marketplace.get("source_type") == "local":
+            catalog = Path(marketplace.get("source", "")).expanduser() / ".agents" / "plugins" / "marketplace.json"
+            codex["local_catalog_present"] = catalog.is_file()
+        if standalone.get("url") and standalone.get("enabled", True):
+            codex["transport"] = "streamable-http"
+            reference = standalone.get("bearer_token_env_var")
+            codex["http_token_available"] = isinstance(reference, str) and bool(os.environ.get(reference))
+        elif (
+            standalone.get("command") and standalone.get("enabled", True)
+            or plugin.get("enabled") and bundled.get("enabled", True)
+        ):
+            codex["transport"] = "stdio"
+        elif standalone or plugin:
+            codex["transport"] = "disabled"
+    except FileNotFoundError:
+        codex["config"] = "missing"
+    except (OSError, ValueError, TypeError, AttributeError):
+        codex["config"] = "unreadable"
+    return {
+        "python": {"version": sys.version.split()[0], "executable": sys.executable},
+        "symbraid": {"executable": executable, "version": version},
+        "codex": codex,
+    }
+
+
 async def verify_stdio() -> None:
+    from mcp import ClientSession, StdioServerParameters
+    from mcp.client.stdio import stdio_client
+
     command = _command()
     parameters = StdioServerParameters(command=command, args=["mcp", "--transport", "stdio"])
     async with stdio_client(parameters) as (read_stream, write_stream):
@@ -198,8 +255,13 @@ async def verify_http() -> None:
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    parser.add_argument("--diagnostics", action="store_true")
+    parser.add_argument("--codex-config", type=Path)
     args = parser.parse_args()
-    if args.transport == "streamable-http":
+    if args.diagnostics:
+        config = args.codex_config or Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "config.toml"
+        print(json.dumps(diagnostics(config)))
+    elif args.transport == "streamable-http":
         asyncio.run(verify_http())
     else:
         asyncio.run(verify_stdio())

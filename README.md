@@ -42,7 +42,7 @@ MCP, HTTP, or the Manage view.
 
 ## Quick start
 
-Prerequisites: Python 3.10 or newer and `rg` on `PATH`.
+Prerequisites: Python 3.11 or newer and `rg` on `PATH`.
 
 ~~~text
 git clone <repository-url> symbraid
