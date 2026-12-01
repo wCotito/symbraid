@@ -1,7 +1,10 @@
-"""Self-test the release archive scanner without embedding real-looking secrets."""
+"""Check release archives and the source files they distribute."""
 
 from __future__ import annotations
 
+import io
+import subprocess
+import tarfile
 import tempfile
 import unittest
 import zipfile
@@ -83,6 +86,27 @@ class ReleaseArchiveScannerTests(unittest.TestCase):
             violations: list[str] = []
             scan_archive(archive_path, violations)
             self.assertEqual(violations, [])
+
+
+class GitArchiveTests(unittest.TestCase):
+    def test_bash_scripts_keep_lf_with_crlf_git_defaults(self) -> None:
+        root = Path(__file__).resolve().parents[1]
+        if not (root / ".git").exists():
+            self.skipTest("Git archive requires a checkout")
+        scripts = ("scripts/install.sh", "scripts/uninstall.sh", "scripts/verify.sh")
+        exported = subprocess.check_output(
+            [
+                "git", "-c", "core.autocrlf=true", "archive", "--format=tar",
+                "--worktree-attributes", "HEAD", "--", *scripts,
+            ],
+            cwd=root,
+        )
+        with tarfile.open(fileobj=io.BytesIO(exported)) as archive:
+            for name in scripts:
+                with self.subTest(script=name):
+                    member = archive.extractfile(name)
+                    assert member is not None
+                    self.assertEqual(member.read().count(b"\r"), 0)
 
 
 if __name__ == "__main__":
