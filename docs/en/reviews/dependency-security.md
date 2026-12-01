@@ -71,3 +71,16 @@ The VSIX build upgrades VSCE and resolves patched MSAL and qs dependencies.
 A scoped override selects minimatch 11 for VSCE. Security checks run both
 audits independently, and Python CI tests the locked graph and installs a
 built wheel through pip to check the published requirements.
+
+## Compatibility follow-up
+
+The manifests and lockfiles advance together for LanceDB 0.41.0 and Playwright
+1.65.1. The LanceDB contract covers existing stores and Windows paths. The
+Playwright tests cover the English and Russian extension flows.
+[LanceDB PR #24](https://github.com/wCotito/symbraid/pull/24),
+[Playwright PR #27](https://github.com/wCotito/symbraid/pull/27).
+
+The Tree-sitter language pack stays below 1.0 to preserve parsing with an empty
+parser cache and no network access. Version 1.28.0 tried to download a parser
+catalog when looking up the Python parser with a fresh cache.
+[Tree-sitter PR #22](https://github.com/wCotito/symbraid/pull/22).
