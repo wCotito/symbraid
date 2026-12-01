@@ -38,7 +38,7 @@ extension_root="$repo_root/extensions/vscode-symbraid"
 [[ -f "$component_root/pyproject.toml" ]] || die "Symbraid component was not found: $component_root"
 
 if command -v symbraid >/dev/null 2>&1; then
-    symbraid --help
+    symbraid --version
 elif command -v uv >/dev/null 2>&1; then
     uv tool run --from "$component_root" symbraid --help
 else
@@ -48,7 +48,7 @@ fi
 command -v uv >/dev/null 2>&1 || die 'uv is required to run the editable Symbraid component tests.'
 (
     cd -- "$component_root"
-    uv run --project "$component_root" python -m unittest discover -s tests -v
+    uv run --locked --extra dev --project "$component_root" python -m unittest discover -s tests -v
 )
 
 python_bin="$(command -v python3 || command -v python || true)"
@@ -100,7 +100,8 @@ if [[ "$skip_extension" -eq 0 ]]; then
 fi
 
 if [[ "$skip_mcp" -eq 0 ]]; then
-    uv run --project "$component_root" python "$repo_root/scripts/verify_mcp.py"
+    uv run --locked --project "$component_root" python "$repo_root/scripts/verify_mcp.py" --diagnostics
+    uv run --locked --project "$component_root" python "$repo_root/scripts/verify_mcp.py"
 fi
 
 printf '%s\n' 'Symbraid verification completed.'

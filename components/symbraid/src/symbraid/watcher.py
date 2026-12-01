@@ -2,19 +2,24 @@ from __future__ import annotations
 
 import signal
 import threading
-from time import monotonic
+from contextlib import ExitStack
+from itertools import chain
 from pathlib import Path
+from random import uniform
+from time import monotonic
 from typing import Any, Callable
 
 from .embeddings import EmbeddingError, TransientEmbeddingError
 from .indexer import git_context
 from .locking import WatcherLease
 from .paths import app_paths
+from .qdrant import QdrantError, TransientQdrantError
 from .registry import Registry, project_id
 from .service import SymbraidService
 
 
 Reporter = Callable[[dict[str, Any]], None]
+TransientFailure = TransientEmbeddingError | TransientQdrantError
 _CONTROL_FILES = {".gitignore", ".ignore"}
 _WATCH_DEBOUNCE_MS = 100
 _WATCH_STEP_MS = 50
@@ -33,7 +38,7 @@ def _interesting(root: Path, changed: set[tuple[Any, str]]) -> tuple[list[str], 
             relative = candidate.relative_to(root).as_posix()
         except ValueError:
             continue
-        if relative in _CONTROL_FILES or relative.endswith("/.gitignore"):
+        if candidate.name in _CONTROL_FILES:
             reconcile = True
         if relative == ".git/HEAD" or relative.startswith(".git/refs/"):
             reconcile = True
@@ -44,10 +49,16 @@ def _interesting(root: Path, changed: set[tuple[Any, str]]) -> tuple[list[str], 
     return sorted(set(paths)), reconcile
 
 
-def _retry_delay(error: TransientEmbeddingError, attempt: int, remaining: float) -> float:
+def _retry_delay(error: TransientFailure, attempt: int, remaining: float) -> float:
     backoff = _RETRY_BACKOFF_SECONDS[min(attempt - 1, len(_RETRY_BACKOFF_SECONDS) - 1)]
     requested = error.retry_after_seconds or 0.0
-    return min(max(backoff, requested), max(0.0, remaining))
+    return min(max(backoff + uniform(0.0, backoff / 5), requested), max(0.0, remaining))
+
+
+def _retry_timeout(error: TransientFailure | None) -> RuntimeError:
+    if isinstance(error, TransientQdrantError):
+        return QdrantError("Qdrant did not recover within 300 seconds")
+    return EmbeddingError("Embedding endpoint did not recover within 300 seconds")
 
 
 def _retry_event(
@@ -55,10 +66,10 @@ def _retry_event(
     attempt: int,
     delay: float,
     elapsed: float,
-    error: TransientEmbeddingError,
+    error: TransientFailure,
 ) -> dict[str, Any]:
     return {
-        "event": "embedding_retry",
+        "event": "qdrant_retry" if isinstance(error, TransientQdrantError) else "embedding_retry",
         "operation": operation,
         "attempt": attempt,
         "delay_seconds": round(delay, 3),
@@ -78,15 +89,13 @@ def _initial_reconcile(
     while not stop.is_set():
         try:
             result = service.index(str(root))
-        except TransientEmbeddingError as error:
+        except (TransientEmbeddingError, TransientQdrantError) as error:
             now = monotonic()
             started = now if started is None else started
             elapsed = now - started
             remaining = _RETRY_TIMEOUT_SECONDS - elapsed
             if remaining <= 0:
-                raise EmbeddingError(
-                    "Embedding endpoint did not recover within 300 seconds"
-                ) from error
+                raise _retry_timeout(error) from error
             attempt += 1
             delay = _retry_delay(error, attempt, remaining)
             report(_retry_event("reconcile", attempt, delay, elapsed, error))
@@ -109,7 +118,8 @@ def watch_project(
     from watchfiles import watch
 
     registry = registry or Registry()
-    project = registry.project(project_path, create=True)
+    with registry.project_lock(project_path):
+        project = registry.project(project_path, create=True)
     root = Path(project["path"]).resolve()
     settings = registry.resolved_settings(project)
     stop = stop_event or threading.Event()
@@ -127,15 +137,26 @@ def watch_project(
                 previous_handlers[signum] = signal.getsignal(signum)
                 signal.signal(signum, request_stop)
     try:
-        with lease:
+        with lease, ExitStack() as stack:
             service = SymbraidService(registry)
             report({"event": "watcher_started", "project": str(root), "owner": lease.owner})
             if stop.is_set():
                 return
+            batches = watch(
+                root,
+                debounce=_WATCH_DEBOUNCE_MS,
+                step=_WATCH_STEP_MS,
+                stop_event=stop,
+                yield_on_timeout=True,
+                rust_timeout=_WATCH_TIMEOUT_MS,
+            )
+            stack.callback(batches.close)
+            # Iterating once starts the native subscription before the initial scan.
+            first_batch = next(batches, None)
+            old_head = git_context(root)
             if not _initial_reconcile(service, root, stop, report):
                 return
 
-            old_head = git_context(root)
             idle_seconds = int(settings["debounce_ms"]) / 1000.0
             bulk_threshold = int(settings["bulk_change_threshold"])
             pending_paths: set[str] = set()
@@ -144,17 +165,10 @@ def watch_project(
             retry_started_at: float | None = None
             retry_not_before = 0.0
             retry_attempt = 0
-            retry_error: TransientEmbeddingError | None = None
+            retry_error: TransientFailure | None = None
             next_git_check = 0.0
 
-            for changes in watch(
-                root,
-                debounce=_WATCH_DEBOUNCE_MS,
-                step=_WATCH_STEP_MS,
-                stop_event=stop,
-                yield_on_timeout=True,
-                rust_timeout=_WATCH_TIMEOUT_MS,
-            ):
+            for changes in chain(() if first_batch is None else (first_batch,), batches):
                 if stop.is_set():
                     break
 
@@ -176,9 +190,7 @@ def watch_project(
                 if retry_started_at is not None:
                     elapsed = now - retry_started_at
                     if elapsed >= _RETRY_TIMEOUT_SECONDS:
-                        raise EmbeddingError(
-                            "Embedding endpoint did not recover within 300 seconds"
-                        ) from retry_error
+                        raise _retry_timeout(retry_error) from retry_error
 
                 if not pending_paths and not pending_reconcile:
                     continue
@@ -194,15 +206,13 @@ def watch_project(
                         result = service.index(str(root))
                     else:
                         result = service.refresh(str(root), paths_to_refresh)
-                except TransientEmbeddingError as error:
+                except (TransientEmbeddingError, TransientQdrantError) as error:
                     failed_at = monotonic()
                     retry_started_at = failed_at if retry_started_at is None else retry_started_at
                     elapsed = failed_at - retry_started_at
                     remaining = _RETRY_TIMEOUT_SECONDS - elapsed
                     if remaining <= 0:
-                        raise EmbeddingError(
-                            "Embedding endpoint did not recover within 300 seconds"
-                        ) from error
+                        raise _retry_timeout(error) from error
                     retry_attempt += 1
                     delay = _retry_delay(error, retry_attempt, remaining)
                     retry_not_before = failed_at + delay

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import sys
 import tempfile
@@ -19,6 +20,7 @@ from symbraid.embeddings import (
     _parse_retry_after,
 )
 from symbraid.paths import AppPaths
+from symbraid.qdrant import QdrantError, QdrantStore
 from symbraid.registry import Registry, default_registry, normalize_project_path
 from symbraid.watcher import watch_project
 
@@ -81,7 +83,8 @@ class RegistryMigrationTests(unittest.TestCase):
             }
             path.write_text(json.dumps(data), encoding="utf-8")
 
-            loaded = Registry(path).load()
+            registry = Registry(path)
+            loaded = registry.load()
             persisted = json.loads(path.read_text(encoding="utf-8"))
 
             self.assertEqual(loaded["schema_version"], 4)
@@ -90,8 +93,10 @@ class RegistryMigrationTests(unittest.TestCase):
                 loaded["projects"][normalize_project_path(project_path)]["overrides"]["debounce_ms"],
                 1500,
             )
-            self.assertEqual(persisted["schema_version"], 4)
-            self.assertEqual(persisted["defaults"]["debounce_ms"], 5000)
+            self.assertEqual(persisted["schema_version"], 3)
+            self.assertEqual(persisted["defaults"]["debounce_ms"], 1500)
+            registry.save(loaded)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["schema_version"], 4)
 
     def test_schema_three_custom_default_is_preserved(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -119,7 +124,7 @@ class WatcherBatchingTests(unittest.TestCase):
         return root, project, registry, paths, service
 
     def run_fixture(self, project, registry, paths, service, changes, times, reporter=None, stop=None):
-        fake_watchfiles = types.SimpleNamespace(watch=lambda *args, **kwargs: iter(changes))
+        fake_watchfiles = types.SimpleNamespace(watch=lambda *args, **kwargs: (batch for batch in changes))
         with mock.patch.dict(sys.modules, {"watchfiles": fake_watchfiles}), mock.patch(
             "symbraid.watcher.app_paths", return_value=paths
         ), mock.patch(
@@ -128,6 +133,8 @@ class WatcherBatchingTests(unittest.TestCase):
             "symbraid.watcher.git_context", return_value=("main", "head")
         ), mock.patch(
             "symbraid.watcher.monotonic", side_effect=times
+        ), mock.patch(
+            "symbraid.watcher.uniform", return_value=0.0
         ):
             watch_project(
                 str(project),
@@ -244,6 +251,55 @@ class WatcherBatchingTests(unittest.TestCase):
         )
         self.assertEqual(service.index.call_count, 2)
         service.refresh.assert_not_called()
+
+    def test_nested_ignore_promotes_batch_to_reconcile(self):
+        _, project, registry, paths, service = self.fixture()
+        self.run_fixture(
+            project, registry, paths, service,
+            [{(2, str(project / "nested" / ".ignore"))}, set()],
+            [0.0, 5.0],
+        )
+        self.assertEqual(service.index.call_count, 2)
+        service.refresh.assert_not_called()
+
+    def test_watcher_starts_listening_before_first_index(self):
+        _, project, registry, paths, service = self.fixture()
+
+        def changes():
+            service.index.assert_not_called()
+            yield set()
+
+        self.run_fixture(project, registry, paths, service, changes(), [0.0])
+        service.index.assert_called_once_with(str(project.resolve()))
+
+    def test_qdrant_timeout_keeps_pending_paths_until_recovery(self):
+        _, project, registry, paths, service = self.fixture()
+        store = QdrantStore(Config.from_mapping({"backend": "qdrant", "collection": "fixture"}))
+        store.opener = mock.Mock()
+        store.opener.open.side_effect = [
+            urllib.error.URLError(TimeoutError("temporary")),
+            io.BytesIO(b'{"result":{"collections":[]}}'),
+        ]
+        service.refresh.side_effect = lambda *args: store.health()
+        events = []
+        self.run_fixture(
+            project, registry, paths, service,
+            [{(1, str(project / "a.py"))}, set(), {(1, str(project / "b.py"))}, set()],
+            [0.0, 5.0, 5.0, 6.0, 12.0],
+            events.append,
+        )
+        self.assertEqual([call.args[1] for call in service.refresh.call_args_list], [["a.py"], ["a.py", "b.py"]])
+        self.assertEqual([event["event"] for event in events].count("qdrant_retry"), 1)
+
+    def test_qdrant_search_does_not_fall_back_on_auth_failure(self):
+        store = QdrantStore(Config.from_mapping({"backend": "qdrant", "collection": "fixture"}))
+        store.opener = mock.Mock()
+        store.opener.open.side_effect = urllib.error.HTTPError(
+            "http://127.0.0.1:18133", 401, "Unauthorized", {}, io.BytesIO(b'{"status":"error"}')
+        )
+        with self.assertRaisesRegex(QdrantError, "HTTP 401"):
+            store.query([1.0], "fixture", 1)
+        store.opener.open.assert_called_once()
 
     def test_transient_failure_expires_after_five_minutes(self):
         _, project, registry, paths, service = self.fixture()

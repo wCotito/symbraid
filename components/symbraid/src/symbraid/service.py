@@ -4,18 +4,45 @@ import copy
 import hashlib
 import json
 import uuid
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
+from itertools import islice
 from pathlib import Path
 from typing import Any, Dict, Optional, Sequence
 
 from .embeddings import Embedder
-from .indexer import SymbraidIndexer, canonical_project, repo_identity
+from .config import Config
+from .indexer import SymbraidIndexer, VectorStore, canonical_project, repo_identity, validate_metadata
 from .lancedb_store import LanceDBStore
 from .qdrant import QdrantStore
 from .locking import watcher_status
 from .paths import app_paths
 from .registry import INDEX_RECIPE_KEYS, PROJECT_OVERRIDE_KEYS, Registry, normalize_project_path
 from .secrets import SecretUpdate, get_secret
+
+
+def _verify_source(
+    metadata: Dict[str, Any] | None, repo_id: str, config: Config, actual: int,
+) -> Dict[str, Any]:
+    if not metadata or not metadata.get("indexing_complete"):
+        raise RuntimeError("Source index has no complete metadata record")
+    validate_metadata(metadata, repo_id, config)
+    if actual != metadata.get("chunk_count"):
+        raise RuntimeError(f"Source chunk count mismatch: recorded {metadata.get('chunk_count')}, found {actual}")
+    return metadata
+
+
+def _bind_qdrant_secret(
+    source: Dict[str, Any], overrides: Dict[str, Any], update: SecretUpdate | None,
+) -> SecretUpdate | None:
+    if update is None or source["backend"] != "qdrant":
+        return update
+    location = source["location"]
+    if not location.get("secret_ref"):
+        return None
+    reference = f"qdrant:source:{source['id']}"
+    location["secret_ref"] = reference
+    overrides["qdrant_secret_ref"] = reference
+    return SecretUpdate(reference, update.value)
 
 
 class SymbraidService:
@@ -53,18 +80,20 @@ class SymbraidService:
         return project, source, config, SymbraidIndexer(config, store, Embedder(config))
 
     def index(self, project_path: str, force: bool = False) -> Dict[str, Any]:
-        project, source, _, indexer = self._active(project_path)
-        result = indexer.index_project(project["path"], force)
+        with self.registry.project_lock(project_path):
+            project, source, _, indexer = self._active(project_path)
+            result = indexer.index_project(project["path"], force)
         return {**result, "source_id": source["id"]}
 
     def refresh(self, project_path: str, files: Sequence[str]) -> Dict[str, Any]:
-        project, source, _, indexer = self._active(project_path)
-        result = indexer.refresh_files(project["path"], files)
+        with self.registry.project_lock(project_path):
+            project, source, _, indexer = self._active(project_path)
+            result = indexer.refresh_files(project["path"], files)
         return {**result, "source_id": source["id"], "backend": source["backend"]}
 
     def status(self, project_path: str) -> Dict[str, Any]:
-        project, source, config, _ = self._active(project_path)
-        result = SymbraidIndexer(config, self._store(config), Embedder(config)).index_status(project["path"])
+        project, source, _, indexer = self._active(project_path)
+        result = indexer.index_status(project["path"])
         return {
             **result, "source_id": source["id"], "backend": source["backend"],
             "auto_watch": bool(project.get("auto_watch")),
@@ -76,11 +105,10 @@ class SymbraidService:
     ) -> Dict[str, Any]:
         if not query.strip():
             raise ValueError("query cannot be empty")
-        project, source, config, _ = self._active(project_path)
-        requested = max(1, min(int(top_k), 20))
-        results = SymbraidIndexer(config, self._store(config), Embedder(config)).semantic_search(
-            query, project["path"], requested, path_filter
-        )["results"]
+        project, source, _, indexer = self._active(project_path)
+        results = indexer.semantic_search(query, project["path"], top_k, path_filter)["results"]
+        if self.registry.project(project_path)["active_source_id"] != source["id"]:
+            raise RuntimeError("The active source changed during search. Retry the query.")
         for item in results:
             item.update({"source_id": source["id"], "backend": source["backend"]})
         return {
@@ -100,22 +128,17 @@ class SymbraidService:
         }
 
     def use_source(self, project_path: str, source_id: str) -> Dict[str, Any]:
-        project = self.registry.project(project_path)
-        if source_id not in project["sources"]:
-            raise KeyError(f"Source does not exist: {source_id}")
-        source = project["sources"][source_id]
-        config = self._config(project, source)
-        status = SymbraidIndexer(config, self._store(config), Embedder(config)).index_status(project["path"])
-        metadata = status.get("metadata") or {}
-        required = {
-            "schema_version": 1, "embedding_provider": config.embedding_provider,
-            "embedding_model": config.embedding_model, "embedding_dimension": config.embedding_dimension,
-        }
-        mismatch = {key: (metadata.get(key), value) for key, value in required.items() if metadata.get(key) != value}
-        if not status.get("indexed") or not metadata.get("indexing_complete") or mismatch:
-            raise RuntimeError(f"Source validation failed: complete={metadata.get('indexing_complete')}, mismatch={mismatch}")
-        project["active_source_id"] = source_id
-        self.registry.update_project(project_path, project)
+        with self.registry.project_lock(project_path):
+            project = self.registry.project(project_path)
+            if source_id not in project["sources"]:
+                raise KeyError(f"Source does not exist: {source_id}")
+            source = project["sources"][source_id]
+            config = self._config(project, source)
+            repo_id = repo_identity(canonical_project(project["path"]))
+            status = SymbraidIndexer(config, self._store(config), Embedder(config)).index_status(project["path"])
+            _verify_source(status.get("metadata"), repo_id, config, status["chunks"])
+            project["active_source_id"] = source_id
+            self.registry.update_project(project_path, project)
         return self.list_sources(project_path)
 
     @staticmethod
@@ -247,51 +270,59 @@ class SymbraidService:
             self._config(candidate, candidate["sources"][candidate["active_source_id"]], resolve_secrets=False)
         normalized = {
             "project": project["path"], "desired": desired, "impact": impact,
+            "active_source_id": None if registering else source["id"],
             "structural_changes": structural, "connection_changes": connection,
             "replace_qdrant_key": bool(payload.get("_replace_qdrant_key", payload.get("qdrant_api_key"))),
             "clear_qdrant_key": bool(payload.get("clear_qdrant_api_key")),
         }
+        profile = self.registry.load()["profiles"][desired["embedding_profile"]]
+        identity = {key: profile.get(key, "") for key in ("provider", "model", "dimension", "base_url", "secret_ref")}
+        normalized["embedding_profile_fingerprint"] = hashlib.sha256(
+            json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
         if registering:
             normalized["auto_watch"] = bool(payload.get("auto_watch", False))
-            profile = self._profile(candidate["sources"][candidate["active_source_id"]])
-            identity = {key: profile.get(key, "") for key in ("provider", "model", "dimension", "base_url", "secret_ref")}
             normalized["embedding"] = {key: value for key, value in identity.items() if key != "secret_ref"}
-            normalized["embedding_profile_fingerprint"] = hashlib.sha256(
-                json.dumps(identity, sort_keys=True, ensure_ascii=False).encode("utf-8")
-            ).hexdigest()
         digest = hashlib.sha256(json.dumps(normalized, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
         public = {**normalized, "desired": self._public_settings(desired)}
         return {"status": "ok", **public, "plan_hash": digest}
 
-    def _transfer(self, project: Dict[str, Any], source: Dict[str, Any], target: Dict[str, Any]) -> int:
+    def _transfer(
+        self, project: Dict[str, Any], source: Dict[str, Any], target_config: Config, target_store: VectorStore,
+    ) -> int:
         source_config = self._config(project, source)
-        target_config = self._config(project, target)
-        source_store, target_store = self._store(source_config), self._store(target_config)
-        source_store.ensure_collection()
-        target_store.ensure_collection()
+        source_store = self._store(source_config)
         repo_id = repo_identity(canonical_project(project["path"]))
-        points = source_store.export_points(repo_id)
-        expected = source_store.count_chunks(repo_id)
-        metadata = next((p.get("payload") or {} for p in points if (p.get("payload") or {}).get("type") == "metadata"), None)
-        if metadata is None or not metadata.get("indexing_complete"):
-            raise RuntimeError("Source index has no complete metadata record")
-        required = {
-            "schema_version": 1, "embedding_provider": source_config.embedding_provider,
-            "embedding_model": source_config.embedding_model,
-            "embedding_dimension": source_config.embedding_dimension,
-        }
-        mismatch = {key: (metadata.get(key), value) for key, value in required.items() if metadata.get(key) != value}
-        if mismatch:
-            raise RuntimeError(f"Source index metadata mismatch: {mismatch}")
-        target_store.delete_repo(repo_id)
-        for start in range(0, len(points), 64):
-            target_store.upsert(points[start:start + 64])
+        metadata = source_store.get_metadata(repo_id)
+        expected = source_store.count_chunks(repo_id) if metadata else 0
+        metadata = _verify_source(metadata, repo_id, source_config, expected)
+        validate_metadata(metadata, repo_id, target_config)
+        transferred = 0
+        with closing(source_store.iter_chunks(repo_id)) as chunks:
+            while batch := list(islice(chunks, 64)):
+                transferred += len(batch)
+                if transferred > expected:
+                    raise RuntimeError("Source exported more chunks than its verified count")
+                if any(
+                    point["payload"].get("repo_id") != repo_id
+                    or len(point["vector"]) != target_config.embedding_dimension
+                    for point in batch
+                ):
+                    raise RuntimeError("Source export contains a different project or vector dimension")
+                target_store.upsert(batch)
+        if transferred != expected:
+            raise RuntimeError(f"Source export chunk count mismatch: expected {expected}, found {transferred}")
+        if source_store.get_metadata(repo_id) != metadata:
+            raise RuntimeError("Source changed during migration. Retry the transfer.")
         actual = target_store.count_chunks(repo_id)
-        copied = target_store.export_points(repo_id)
-        copied_metadata = next((p.get("payload") or {} for p in copied if (p.get("payload") or {}).get("type") == "metadata"), None)
-        if actual != expected or copied_metadata is None or any(copied_metadata.get(k) != v for k, v in required.items()):
-            target_store.delete_repo(repo_id)
+        if actual != expected:
             raise RuntimeError(f"Source transfer verification failed: expected {expected}, got {actual}")
+        target_store.upsert([{
+            "id": str(uuid.uuid5(uuid.NAMESPACE_URL, f"{repo_id}:metadata")),
+            "vector": [0.0] * target_config.embedding_dimension,
+            "payload": metadata,
+        }])
+        _verify_source(target_store.get_metadata(repo_id), repo_id, target_config, actual)
         return actual
 
     def apply_project_settings(
@@ -300,9 +331,19 @@ class SymbraidService:
         payload: Dict[str, Any],
         secret_update: Optional[SecretUpdate] = None,
     ) -> Dict[str, Any]:
-        plan = self.plan_settings(project_path, payload)
-        if payload.get("plan_hash") != plan["plan_hash"]:
-            raise ValueError("Settings changed after planning; request a new plan")
+        with self.registry.project_lock(project_path):
+            return self._apply_project_settings(project_path, payload, secret_update)
+
+    def _apply_project_settings(
+        self, project_path: str, payload: Dict[str, Any], secret_update: Optional[SecretUpdate],
+    ) -> Dict[str, Any]:
+        def verify_plan() -> Dict[str, Any]:
+            plan = self.plan_settings(project_path, payload)
+            if payload.get("plan_hash") != plan["plan_hash"]:
+                raise ValueError("Settings changed after planning; request a new plan")
+            return plan
+
+        plan = verify_plan()
         if plan["impact"] == "register":
             defaults = self.registry.load()["defaults"]
             overrides = {
@@ -315,7 +356,7 @@ class SymbraidService:
             self._config(project, source, resolve_secrets=False)
             transaction = secret_update if secret_update is not None else nullcontext()
             with transaction:
-                registered = self.registry.register_project(project_path, overrides, auto_watch)
+                registered = self.registry.register_project(project_path, overrides, auto_watch, verify=verify_plan)
             return {"status": "ok", "impact": "register", "active_source_id": registered["active_source_id"]}
         project, source = self.registry.active_source(project_path)
         desired = self._desired(project, payload)
@@ -331,12 +372,14 @@ class SymbraidService:
         if watch_value is not None:
             updated["auto_watch"] = bool(watch_value)
         if plan["impact"] == "configuration-only":
+            current = updated["sources"][source["id"]]
             if desired["backend"] == "qdrant" and "qdrant_secret_ref" in desired:
-                updated["sources"][source["id"]].setdefault("location", {})["secret_ref"] = desired["qdrant_secret_ref"]
-            self._config(updated, updated["sources"][source["id"]], resolve_secrets=False)
+                current.setdefault("location", {})["secret_ref"] = desired["qdrant_secret_ref"]
+            secret_update = _bind_qdrant_secret(current, overrides, secret_update)
+            self._config(updated, current, resolve_secrets=False)
             transaction = secret_update if secret_update is not None else nullcontext()
             with transaction:
-                self.registry.update_project(project_path, updated)
+                self.registry.update_project(project_path, updated, verify=verify_plan)
             return {"status": "ok", "impact": plan["impact"], "active_source_id": source["id"]}
 
         source_id = f"managed-{desired['backend']}-{uuid.uuid4().hex}"
@@ -344,30 +387,37 @@ class SymbraidService:
             self.registry.load(), project["project_id"],
             desired["backend"], source_id=source_id, settings=desired,
         )
+        secret_update = _bind_qdrant_secret(target, overrides, secret_update)
         self._config(updated, target, resolve_secrets=False)
         if plan["impact"] == "transfer":
             self._config(updated, source, resolve_secrets=False)
         transaction = secret_update if secret_update is not None else nullcontext()
         with transaction:
             target_store = None
+            owns_target = False
             repo_id = repo_identity(canonical_project(project["path"]))
             try:
                 target_config = self._config(updated, target)
                 target_store = self._store(target_config)
+                target_store.ensure_collection()
+                if target_store.get_metadata(repo_id) is not None or target_store.count_chunks(repo_id) != 0:
+                    raise RuntimeError("The newly allocated managed source is already in use")
+                owns_target = True
                 if plan["impact"] == "transfer":
-                    chunks = self._transfer(updated, source, target)
+                    chunks = self._transfer(updated, source, target_config, target_store)
                 else:
                     indexer = SymbraidIndexer(target_config, target_store, Embedder(target_config))
                     result = indexer.index_project(project["path"], force=True)
                     chunks = int(result.get("chunks_total", result.get("chunks", result.get("chunk_count", 0))))
                     status = indexer.index_status(project["path"])
-                    if not status.get("indexed") or not (status.get("metadata") or {}).get("indexing_complete"):
-                        raise RuntimeError("New source verification failed")
+                    _verify_source(status.get("metadata"), repo_id, target_config, status["chunks"])
+                    if status["chunks"] != chunks:
+                        raise RuntimeError("New source chunk count differs from the indexing result")
                 updated["sources"][target["id"]] = target
                 updated["active_source_id"] = target["id"]
-                self.registry.update_project(project_path, updated)
+                self.registry.update_project(project_path, updated, verify=verify_plan)
             except BaseException:
-                if target_store is not None:
+                if owns_target and target_store is not None:
                     try:
                         target_store.delete_repo(repo_id)
                     except Exception:
